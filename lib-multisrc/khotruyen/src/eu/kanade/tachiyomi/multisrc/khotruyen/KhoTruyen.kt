@@ -182,8 +182,7 @@ abstract class KhoTruyen : KeiSource() {
         return slugs
     }
 
-    private suspend fun catalogPage(page: Int): StoryListResponse =
-        client.get(storyListUrl(page, "", LATEST_SORT, perPage = maxPageSize), Fetch.XHR).parseAs()
+    private suspend fun catalogPage(page: Int): StoryListResponse = client.get(storyListUrl(page, "", LATEST_SORT, perPage = maxPageSize), Fetch.XHR).parseAs()
 
     /** Paging through a large catalog costs far more requests than asking about each genre once. */
     private suspend fun probeGenreSlugs(genres: List<Genre>): Set<String> = coroutineScope {
@@ -193,10 +192,9 @@ abstract class KhoTruyen : KeiSource() {
             .toSet()
     }
 
-    private suspend fun genreHasStories(slug: String): Boolean =
-        client.get(storyListUrl(1, "", LATEST_SORT, listOf(slug), perPage = 1), Fetch.XHR)
-            .parseAs<StoryListResponse>()
-            .meta.total > 0
+    private suspend fun genreHasStories(slug: String): Boolean = client.get(storyListUrl(1, "", LATEST_SORT, listOf(slug), perPage = 1), Fetch.XHR)
+        .parseAs<StoryListResponse>()
+        .meta.total > 0
 
     override fun getFilterList(data: JsonElement?): FilterList {
         val genres = data?.parseAs<List<Genre>>()
