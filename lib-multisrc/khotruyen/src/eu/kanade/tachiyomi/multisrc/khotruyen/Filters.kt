@@ -17,19 +17,21 @@ private val sortOptions = listOf(
     "Nhiều lượt đánh giá" to "votes_desc",
 )
 
-class SortFilter : Filter.Select<String>(
-    "Sắp xếp theo",
-    sortOptions.map { it.first }.toTypedArray(),
-    sortOptions.indexOfFirst { it.second == POPULAR_SORT },
-) {
+class SortFilter :
+    Filter.Select<String>(
+        "Sắp xếp theo",
+        sortOptions.map { it.first }.toTypedArray(),
+        sortOptions.indexOfFirst { it.second == POPULAR_SORT },
+    ) {
     val selected get() = sortOptions[state].second
 }
 
 class GenreCheckBox(name: String, val value: String) : Filter.CheckBox(name)
 
-class GenreFilter(genres: List<Genre>) : Filter.Group<GenreCheckBox>(
-    "Thể loại",
-    genres.map { GenreCheckBox(it.name, it.slug) },
-) {
+class GenreFilter(genres: List<Genre>) :
+    Filter.Group<GenreCheckBox>(
+        "Thể loại",
+        genres.map { GenreCheckBox(it.name, it.slug) },
+    ) {
     val selected get() = state.filter { it.state }.map { it.value }
 }
