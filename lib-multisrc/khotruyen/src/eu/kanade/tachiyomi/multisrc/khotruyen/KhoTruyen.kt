@@ -14,6 +14,8 @@ import keiyoushi.utils.firstInstanceOrNull
 import keiyoushi.utils.parseAs
 import keiyoushi.utils.stringOrNull
 import keiyoushi.utils.toJsonElement
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 import kotlinx.serialization.json.JsonElement
 import okhttp3.Headers
 import okhttp3.HttpUrl
@@ -141,10 +143,7 @@ abstract class KhoTruyen : KeiSource() {
 
     override suspend fun fetchFilterData(): JsonElement {
         val genres = loadGenres()
-        if (contentRating != ContentRating.SAFE) return genres.toJsonElement()
-
-        // The site's genre list covers every content type, so the safe catalog keeps only the genres it uses
-        val used = catalogGenreSlugs()
+        val used = usedGenreSlugs(genres)
         return genres.filter { it.slug in used }.toJsonElement()
     }
 
@@ -167,21 +166,37 @@ abstract class KhoTruyen : KeiSource() {
         .addQueryParameter("page", page.toString())
         .build()
 
-    /** Genre slugs used by this source's catalog, read from a bounded number of its pages. */
-    private suspend fun catalogGenreSlugs(): Set<String> {
+    /**
+     * Genre slugs this source's catalog uses. The site's genre list covers every content type, so
+     * without this it offers genres with nothing behind them.
+     */
+    private suspend fun usedGenreSlugs(genres: List<Genre>): Set<String> {
+        val first = catalogPage(1)
+        if (first.meta.totalPages > catalogScanPages) return probeGenreSlugs(genres)
+
         val slugs = mutableSetOf<String>()
-        var page = 1
-
-        while (true) {
-            val url = storyListUrl(page, "", LATEST_SORT, perPage = maxPageSize)
-            val result = client.get(url, Fetch.XHR).parseAs<StoryListResponse>()
-            result.data.forEach { story -> slugs += story.genreSlugs() }
-            if (page >= result.meta.totalPages || page >= catalogScanPages) break
-            page++
+        first.data.forEach { story -> slugs += story.genreSlugs() }
+        for (page in 2..first.meta.totalPages) {
+            catalogPage(page).data.forEach { story -> slugs += story.genreSlugs() }
         }
-
         return slugs
     }
+
+    private suspend fun catalogPage(page: Int): StoryListResponse =
+        client.get(storyListUrl(page, "", LATEST_SORT, perPage = maxPageSize), Fetch.XHR).parseAs()
+
+    /** Paging through a large catalog costs far more requests than asking about each genre once. */
+    private suspend fun probeGenreSlugs(genres: List<Genre>): Set<String> = coroutineScope {
+        genres.map { genre -> async { if (genreHasStories(genre.slug)) genre.slug else null } }
+            .awaitAll()
+            .filterNotNull()
+            .toSet()
+    }
+
+    private suspend fun genreHasStories(slug: String): Boolean =
+        client.get(storyListUrl(1, "", LATEST_SORT, listOf(slug), perPage = 1), Fetch.XHR)
+            .parseAs<StoryListResponse>()
+            .meta.total > 0
 
     override fun getFilterList(data: JsonElement?): FilterList {
         val genres = data?.parseAs<List<Genre>>()
@@ -208,7 +223,7 @@ abstract class KhoTruyen : KeiSource() {
     // The API caps perPage at 100, for stories and genres alike
     private val maxPageSize = 100
 
-    // Enough of the catalog to cover its genres without turning a filter fetch into a crawl
+    // A catalog this small is scanned whole; a larger one is probed one genre at a time
     private val catalogScanPages = 5
 }
 
