@@ -6,6 +6,5 @@ import keiyoushi.annotation.Source
 
 @Source
 abstract class KhoTruyenHentai : KhoTruyen() {
-
     override val contentRating = ContentRating.NSFW
 }
