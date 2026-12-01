@@ -125,8 +125,7 @@ private fun imageUrlFor(coverPath: String, imageUrl: String): String {
     return "$imageUrl/${coverPath.replace("\\", "/")}"
 }
 
-private fun htmlToText(html: String): String =
-    Jsoup.parseBodyFragment(html).wholeText().trim()
+private fun htmlToText(html: String): String = Jsoup.parseBodyFragment(html).wholeText().trim()
 
 private fun parseStatus(status: String?): Int = when (status?.lowercase()) {
     "ongoing" -> SManga.ONGOING
