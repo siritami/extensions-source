@@ -56,18 +56,17 @@ abstract class Ariverse :
     // ============================== Auth ====================================
 
     private var cachedAuthToken: String? = null
-    private var authChecked = false
     private var r18ConfirmSent = false
     private val authMutex = Mutex()
 
     private suspend fun loadAuthToken() {
-        if (!authChecked) {
-            authMutex.withLock {
-                if (!authChecked) {
-                    cachedAuthToken = getLocalStorage(baseUrl, "token")
-                        ?.takeIf { it.isNotBlank() }
-                    authChecked = true
-                }
+        authMutex.withLock {
+            // Re-read whenever the cache is empty so users can log in via WebView
+            // and retry without restarting the app.
+            if (cachedAuthToken == null) {
+                cachedAuthToken = runCatching { getLocalStorage(baseUrl, "token") }
+                    .getOrNull()
+                    ?.takeIf { it.isNotBlank() }
             }
         }
         confirmR18()
