@@ -303,7 +303,7 @@ abstract class Ariverse :
         CheckBoxPreference(screen.context).apply {
             key = "pref_r18"
             title = "Hiển thị nội dung 18+"
-            summary = "Cần đăng nhập bằng WebView. Bật tùy chọn này đồng nghĩa bạn xác nhận đã đủ 18 tuổi — tiện ích sẽ tự xác nhận trên tài khoản."
+            summary = "Cần đăng nhập bằng WebView. Bật tùy chọn này đồng nghĩa bạn xác nhận đã đủ 18 tuổi - tiện ích sẽ tự xác nhận trên tài khoản."
             setDefaultValue(false)
         }.let(screen::addPreference)
     }
