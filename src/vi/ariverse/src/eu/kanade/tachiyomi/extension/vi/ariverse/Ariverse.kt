@@ -184,8 +184,7 @@ abstract class Ariverse :
             .parseAs<GenreListResponse>().data.toJsonElement()
     }
 
-    override fun getFilterList(data: JsonElement?): FilterList =
-        getFilters(data?.parseAs<List<Genre>>())
+    override fun getFilterList(data: JsonElement?): FilterList = getFilters(data?.parseAs<List<Genre>>())
 
     // ============================== Details + Chapters ====================
 
