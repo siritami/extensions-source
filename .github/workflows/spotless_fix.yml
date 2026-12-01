@@ -3,8 +3,17 @@ name: Spotless Fix
 on:
   workflow_dispatch:
     inputs:
+      scope:
+        description: 'What to fix formatting for'
+        required: true
+        type: choice
+        default: 'extensions'
+        options:
+          - extensions
+          - lib-multisrc
+          - both
       language:
-        description: 'Language to fix formatting for'
+        description: 'Language to fix formatting for (extensions and both scopes only)'
         required: true
         type: choice
         default: 'vi'
@@ -57,14 +66,29 @@ jobs:
 
       - name: Run spotlessApply
         run: |
+          SCOPE="${{ github.event.inputs.scope }}"
           LANGUAGE="${{ github.event.inputs.language }}"
-          if [ "$LANGUAGE" = "all" ]; then
-            mapfile -t tasks < <(find src -mindepth 2 -maxdepth 2 -type d -printf '%p\n' | sed 's|^src/\([^/]*\)/\(.*\)$|:src:\1:\2:spotlessApply|' | sort -u)
-            ./gradlew "${tasks[@]}"
-          else
-            mapfile -t tasks < <(find "src/$LANGUAGE" -mindepth 1 -maxdepth 1 -type d -printf ":src:$LANGUAGE:%f:spotlessApply\n")
-            ./gradlew "${tasks[@]}" -PextensionLanguage="$LANGUAGE"
+          tasks=()
+          args=()
+
+          if [ "$SCOPE" = "lib-multisrc" ] || [ "$SCOPE" = "both" ]; then
+            mapfile -t themes < <(find lib-multisrc -mindepth 1 -maxdepth 1 -type d \
+              -not -name '.gradle' -not -name 'build' \
+              -printf ':lib-multisrc:%f:spotlessApply\n' | sort -u)
+            tasks+=("${themes[@]}")
           fi
+
+          if [ "$SCOPE" = "extensions" ] || [ "$SCOPE" = "both" ]; then
+            if [ "$LANGUAGE" = "all" ]; then
+              mapfile -t modules < <(find src -mindepth 2 -maxdepth 2 -type d -printf '%p\n' | sed 's|^src/\([^/]*\)/\(.*\)$|:src:\1:\2:spotlessApply|' | sort -u)
+            else
+              mapfile -t modules < <(find "src/$LANGUAGE" -mindepth 1 -maxdepth 1 -type d -printf ":src:$LANGUAGE:%f:spotlessApply\n")
+              args+=("-PextensionLanguage=$LANGUAGE")
+            fi
+            tasks+=("${modules[@]}")
+          fi
+
+          ./gradlew "${tasks[@]}" "${args[@]}"
 
       - name: Commit and push fixes
         run: |
