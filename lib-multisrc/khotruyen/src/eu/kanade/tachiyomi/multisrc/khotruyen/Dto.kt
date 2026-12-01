@@ -38,11 +38,11 @@ class StoryDto(
     private val description: String? = null,
 ) {
     /** Image stories carry page images; the API's `novel` type is text only. */
-    fun isImageStory(): Boolean = type == IMAGE_STORY_TYPE
+    fun isImageStory(): Boolean = type == "manga"
 
     fun toSManga(assetBaseUrl: String): SManga {
-        val authors = contributors.orEmpty().filter { it.role == ROLE_AUTHOR }.joinToString { it.name }.takeIf { it.isNotEmpty() }
-        val artists = contributors.orEmpty().filter { it.role == ROLE_ARTIST }.joinToString { it.name }.takeIf { it.isNotEmpty() }
+        val authors = contributors.orEmpty().filter { it.role == "author" }.joinToString { it.name }.takeIf { it.isNotEmpty() }
+        val artists = contributors.orEmpty().filter { it.role == "artist" }.joinToString { it.name }.takeIf { it.isNotEmpty() }
         val storyGenres = genres()
 
         return SManga.create().apply {
@@ -53,7 +53,7 @@ class StoryDto(
             genre = storyGenres.joinToString { it.name }.takeIf { it.isNotEmpty() }
             status = this@StoryDto.status.toStatus()
             description = buildDescription()
-            setUrlWithoutDomain("/$MANGA_PATH/${this@StoryDto.slug}")
+            url = "/$MANGA_PATH/${this@StoryDto.slug}"
             memo = buildJsonObject {
                 storyGenres.firstOrNull()?.let { put(GENRE_MEMO, it.slug) }
             }
@@ -61,7 +61,7 @@ class StoryDto(
     }
 
     fun toSChapters(): List<SChapter> = chapters.orEmpty()
-        .filter { it.mediaType == MEDIA_TYPE_IMAGE }
+        .filter { it.mediaType == "image" }
         .map { it.toSChapter(slug) }
 
     fun toPages(chapterSlug: String, assetBaseUrl: String): List<Page> = chapters.orEmpty()
@@ -71,7 +71,7 @@ class StoryDto(
 
     fun genreSlugs(): List<String> = genres().map { it.slug }
 
-    private fun genres(): List<TaxonomyDto> = taxonomies.orEmpty().filter { it.group == GENRE_GROUP }
+    private fun genres(): List<TaxonomyDto> = taxonomies.orEmpty().filter { it.group == "genre" }
 
     private fun buildDescription(): String? = MarkdownDescription.Builder()
         .description(description?.replace(paragraphBreakRegex, "\n\n"))
@@ -102,7 +102,7 @@ class ChapterDto(
 ) {
     fun toSChapter(storySlug: String): SChapter = SChapter.create().apply {
         name = this@ChapterDto.title
-        setUrlWithoutDomain("/$MANGA_PATH/$storySlug/chuong/${this@ChapterDto.slug}")
+        url = "/$MANGA_PATH/$storySlug/chuong/${this@ChapterDto.slug}"
         date_upload = this@ChapterDto.updatedAt?.let { chapterDateFormat.tryParseDateTime(it, chapterZone) } ?: 0L
         this@ChapterDto.num?.let { chapter_number = it.toFloat() }
     }
@@ -138,12 +138,6 @@ private fun String?.toStatus(): Int = when (this) {
     "Hoàn thành" -> SManga.COMPLETED
     else -> SManga.UNKNOWN
 }
-
-private const val GENRE_GROUP = "genre"
-private const val ROLE_AUTHOR = "author"
-private const val ROLE_ARTIST = "artist"
-private const val MEDIA_TYPE_IMAGE = "image"
-private const val IMAGE_STORY_TYPE = "manga"
 
 private val chapterDateFormat = DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss")
 private val chapterZone = ZoneId.of("Asia/Ho_Chi_Minh")
