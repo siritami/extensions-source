@@ -15,6 +15,7 @@ import keiyoushi.utils.parseAs
 import keiyoushi.utils.stringOrNull
 import keiyoushi.utils.toJsonElement
 import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
 import kotlinx.serialization.json.JsonElement
 import okhttp3.Headers
@@ -194,7 +195,7 @@ abstract class KhoTruyen : KeiSource() {
 
     private suspend fun genreHasStories(slug: String): Boolean = client.get(storyListUrl(1, "", LATEST_SORT, listOf(slug), perPage = 1), Fetch.XHR)
         .parseAs<StoryListResponse>()
-        .meta.total > 0
+        .data.isNotEmpty()
 
     override fun getFilterList(data: JsonElement?): FilterList {
         val genres = data?.parseAs<List<Genre>>()
