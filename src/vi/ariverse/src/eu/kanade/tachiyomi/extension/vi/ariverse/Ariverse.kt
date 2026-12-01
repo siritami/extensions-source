@@ -4,6 +4,7 @@ import android.content.SharedPreferences
 import androidx.preference.CheckBoxPreference
 import androidx.preference.PreferenceScreen
 import eu.kanade.tachiyomi.source.ConfigurableSource
+import eu.kanade.tachiyomi.network.HttpException
 import eu.kanade.tachiyomi.source.model.FilterList
 import eu.kanade.tachiyomi.source.model.MangasPage
 import eu.kanade.tachiyomi.source.model.Page
@@ -12,6 +13,7 @@ import eu.kanade.tachiyomi.source.model.SManga
 import keiyoushi.annotation.Source
 import keiyoushi.network.Fetch
 import keiyoushi.network.get
+import keiyoushi.network.post
 import keiyoushi.network.rateLimit
 import keiyoushi.source.KeiSource
 import keiyoushi.source.SMangaUpdate
@@ -25,6 +27,7 @@ import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.serialization.json.JsonElement
+import okhttp3.FormBody
 import okhttp3.HttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.Interceptor
@@ -47,33 +50,47 @@ abstract class Ariverse :
 
     override fun OkHttpClient.Builder.configureClient(): OkHttpClient.Builder = apply {
         addInterceptor(authInterceptor())
-        rateLimit(permits = 3)
+        rateLimit(3)
     }
 
     // ============================== Auth ====================================
 
     private var cachedAuthToken: String? = null
     private var authChecked = false
+    private var r18ConfirmSent = false
     private val authMutex = Mutex()
 
     private suspend fun loadAuthToken() {
-        if (authChecked) return
+        if (!authChecked) {
+            authMutex.withLock {
+                if (!authChecked) {
+                    cachedAuthToken = getLocalStorage(baseUrl, "token")
+                        ?.takeIf { it.isNotBlank() }
+                    authChecked = true
+                }
+            }
+        }
+        confirmR18()
+    }
+
+    private suspend fun confirmR18() {
+        if (!allowR18 || r18ConfirmSent || cachedAuthToken == null) return
         authMutex.withLock {
-            if (authChecked) return
-            cachedAuthToken = getLocalStorage(baseUrl, "token")
-                ?.takeIf { it.isNotBlank() }
-            authChecked = true
+            if (r18ConfirmSent) return
+            runCatching {
+                client.post("$apiUrl/auth/confirm-18", Fetch.XHR, FormBody.Builder().build())
+            }.onSuccess { r18ConfirmSent = true }
         }
     }
 
     private fun authInterceptor() = Interceptor { chain ->
         val original = chain.request()
-        val isApi = original.url.host != baseUrl.toHttpUrl().host && original.url.encodedPath.startsWith("/api/")
+        val isApi = original.url.host == apiUrl.toHttpUrl().host
+        if (!isApi) return@Interceptor chain.proceed(original)
+
         val request = original.newBuilder().apply {
-            if (isApi) {
-                header("Accept", "application/json")
-                cachedAuthToken?.let { header("Authorization", "Bearer $it") }
-            }
+            header("Accept", "application/json")
+            cachedAuthToken?.let { header("Authorization", "Bearer $it") }
         }.build()
         chain.proceed(request)
     }
@@ -168,10 +185,7 @@ abstract class Ariverse :
         if (slug.isBlank()) return null
 
         loadAuthToken()
-        val story = client.get("$apiUrl/stories/$slug", Fetch.XHR)
-            .parseAs<StoryDetailResponse>().data
-
-        return story.toSManga(imageUrl, fullDetails = true)
+        return getStoryDetail(slug).toSManga(imageUrl, fullDetails = true)
     }
 
     // ============================== Filters ===============================
@@ -188,6 +202,18 @@ abstract class Ariverse :
 
     // ============================== Details + Chapters ====================
 
+    private suspend fun getStoryDetail(slug: String): Story {
+        val response = client.get("$apiUrl/stories/$slug", Fetch.XHR, ensureSuccess = false)
+        if (response.isSuccessful) return response.parseAs<StoryDetailResponse>().data
+
+        val code = response.code
+        val apiMessage = response.use {
+            runCatching { it.parseAs<ApiError>().message }.getOrNull()
+        }
+        if (!apiMessage.isNullOrBlank()) throw Exception(apiMessage)
+        throw HttpException(code)
+    }
+
     override suspend fun fetchMangaUpdate(
         manga: SManga,
         chapters: List<SChapter>,
@@ -198,11 +224,7 @@ abstract class Ariverse :
         val slug = manga.url.substringAfterLast("/")
 
         val updatedManga = if (fetchDetails) {
-            async {
-                client.get("$apiUrl/stories/$slug", Fetch.XHR)
-                    .parseAs<StoryDetailResponse>().data
-                    .toSManga(imageUrl, fullDetails = true)
-            }
+            async { getStoryDetail(slug).toSManga(imageUrl, fullDetails = true) }
         } else {
             null
         }
@@ -257,8 +279,7 @@ abstract class Ariverse :
         loadAuthToken()
         val slug = manga.url.substringAfterLast("/")
         val genreSlug = manga.memo["genreSlug"]?.stringOrNull
-            ?: client.get("$apiUrl/stories/$slug", Fetch.XHR)
-                .parseAs<StoryDetailResponse>().data.genres?.firstOrNull()?.slug
+            ?: runCatching { getStoryDetail(slug).genres?.firstOrNull()?.slug }.getOrNull()
             ?: return emptyList()
 
         val result = client.get(
@@ -282,7 +303,7 @@ abstract class Ariverse :
         CheckBoxPreference(screen.context).apply {
             key = "pref_r18"
             title = "Hiển thị nội dung 18+"
-            summary = "Cần đăng nhập bằng WebView để sử dụng tính năng này."
+            summary = "Cần đăng nhập bằng WebView. Bật tùy chọn này đồng nghĩa bạn xác nhận đã đủ 18 tuổi — tiện ích sẽ tự xác nhận trên tài khoản."
             setDefaultValue(false)
         }.let(screen::addPreference)
     }

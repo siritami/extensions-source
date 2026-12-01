@@ -126,6 +126,35 @@ pair in a URL fragment. Prefer resolving a single good URL when scraping, or kee
 extra image-request data only on `Page.url` fragments (the one case CONTRIBUTING
 allows). For anything the library must remember, use `memo`.
 
+## `setUrlWithoutDomain` Is Source-Scoped — Assign `url` in DTOs
+
+`setUrlWithoutDomain` is a member of `HttpSource` (it needs the source's
+`baseUrl` to strip the domain), not of `SManga`/`SChapter`. It only resolves
+inside the source class. Calling it inside a DTO mapper extension (`fun
+MyDto.toSManga()` in `Dto.kt`) fails compilation with
+`Unresolved reference 'setUrlWithoutDomain'`.
+
+When mapping in DTO files, build the relative path yourself and assign `url`
+directly. This is safe as long as the path is already relative (no domain to
+strip):
+
+```kotlin
+// ❌ Don't — does not compile inside a DTO file
+fun Story.toSManga(): SManga = SManga.create().apply {
+    setUrlWithoutDomain("/comic/story/$slug")
+}
+
+// ✅ Do — direct assignment of an already-relative path
+fun Story.toSManga(): SManga = SManga.create().apply {
+    url = "/comic/story/$slug"
+}
+```
+
+Use `setUrlWithoutDomain` only inside the source class itself, and only when the
+input string may carry an absolute or malformed URL (e.g. scraped `href`s — use
+`element.absUrl("href")` first). For URLs built from API slugs/IDs, direct
+assignment is simpler and equally correct.
+
 ## Preserve Actionable Custom Messages
 
 The general recommendation to return `emptyList()` for locked or empty content

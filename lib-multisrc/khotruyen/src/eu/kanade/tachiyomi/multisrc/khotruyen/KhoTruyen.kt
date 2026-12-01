@@ -38,7 +38,7 @@ abstract class KhoTruyen : KeiSource() {
             .build()
 
     // Page images are CDN assets; only the JSON endpoints need spacing out
-    override fun OkHttpClient.Builder.configureClient(): OkHttpClient.Builder = rateLimit(permits = 5) { !it.encodedPath.startsWith("/api/assets/") }
+    override fun OkHttpClient.Builder.configureClient(): OkHttpClient.Builder = rateLimit(5) { !it.encodedPath.startsWith("/api/assets/") }
 
     // ============================== Popular ==============================
 

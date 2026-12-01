@@ -8,7 +8,6 @@ import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 import org.jsoup.Jsoup
-import org.jsoup.parser.Parser
 import kotlin.time.Instant
 
 @Serializable
@@ -44,6 +43,11 @@ class ChapterDetailResponse(
 )
 
 @Serializable
+class ApiError(
+    val message: String? = null,
+)
+
+@Serializable
 class Story(
     val slug: String,
     val title: String,
@@ -55,7 +59,7 @@ class Story(
     val genres: List<Genre>? = null,
 ) {
     fun toSManga(imageUrl: String, fullDetails: Boolean = false): SManga = SManga.create().apply {
-        setUrlWithoutDomain("/comic/story/$slug")
+        url = "/comic/story/$slug"
         title = this@Story.title
         thumbnail_url = coverPath?.let { imageUrlFor(it, imageUrl) }
 
@@ -99,7 +103,7 @@ class Chapter(
     @SerialName("published_at") val publishedAt: String? = null,
 ) {
     fun toSChapter(storySlug: String): SChapter = SChapter.create().apply {
-        setUrlWithoutDomain("/comic/story/$storySlug/$slug")
+        url = "/comic/story/$storySlug/$slug"
         name = title?.takeUnless { it.isBlank() }
             ?: number.toString().removeSuffix(".0")
         chapter_number = number.toFloat()
@@ -121,10 +125,8 @@ private fun imageUrlFor(coverPath: String, imageUrl: String): String {
     return "$imageUrl/${coverPath.replace("\\", "/")}"
 }
 
-private fun htmlToText(html: String): String {
-    val text = Jsoup.parseBodyFragment(html).wholeText()
-    return Parser.unescapeEntities(text, false).trim()
-}
+private fun htmlToText(html: String): String =
+    Jsoup.parseBodyFragment(html).wholeText().trim()
 
 private fun parseStatus(status: String?): Int = when (status?.lowercase()) {
     "ongoing" -> SManga.ONGOING
