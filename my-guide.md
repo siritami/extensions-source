@@ -1362,6 +1362,26 @@ val chapterSlug = segments[3]
 - A relative `chapter.url`/`manga.url` is resolved against `baseUrl` before parsing.
 - **Never fall back to `""` for mandatory segments.** An empty slug produces a malformed API URL (`/stories//chapters/`) that fails far away from the real cause with a confusing error. Indexing directly throws `IndexOutOfBoundsException` at the exact broken assumption, which is what you want — per the mandatory-fields rule, fail loudly instead of hiding malformed data. The extension writes these URLs itself, so a missing segment means a bug in the URL construction, not user input to be tolerant of.
 
+
+## No Nullable Guards for Self-Written URLs
+
+When parsing a URL the extension built itself, drop `toHttpUrlOrNull`, `?.takeIf`, and Elvis-throws — they guard against impossible cases:
+
+```kotlin
+// ❌ Don't — layered null checks for paths that cannot fail
+val url = "$baseUrl${manga.url}".toHttpUrlOrNull() ?: throw Exception("Invalid manga URL")
+return url.pathSegments.getOrNull(1)?.takeIf { it.isNotEmpty() } ?: throw Exception("Invalid manga URL")
+
+// ✅ Do — non-null parser and direct indexing
+val segments = (baseUrl + manga.url).toHttpUrl().pathSegments
+return segments[1]
+```
+
+- `baseUrl` always parses — it comes from the DSL or a validated user preference, so `toHttpUrlOrNull` can never return null here. The Elvis-throw is dead code.
+- `manga.url`/`chapter.url` are shapes the extension itself assigned in `toSManga`/`toSChapter`. A bad segment means a construction bug, not hostile input — direct indexing throws at the exact broken assumption instead of a generic message lines away from the cause. See the mandatory-fields rule and the path-segments rule above.
+- The `takeIf { it.isNotEmpty() }` chain duplicates what indexing already guarantees: `pathSegments` never yields empty interior segments because `HttpUrl` normalization collapses duplicate slashes.
+- Reserve `toHttpUrlOrNull`/`getOrNull` for genuinely external, untrusted input — user-entered search URLs, deeplink intents, arbitrary redirect targets.
+
 ## Don't Spin Up a WebView on Every Request for Login Tokens
 
 `getLocalStorage(baseUrl, key)` spawns a WebView and loads the site on **every
