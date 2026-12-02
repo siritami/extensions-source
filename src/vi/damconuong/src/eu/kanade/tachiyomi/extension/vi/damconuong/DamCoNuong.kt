@@ -442,12 +442,6 @@ abstract class DamCoNuong : KeiSource() {
         val detail: String? = null,
     )
 
-    @Serializable
-    private class GenreOption(
-        val id: Int,
-        val name: String,
-    )
-
     private class LoginRequiredException : Exception("Truyện này cần đăng nhập webview bằng tài khoản phù hợp để xem")
 
     private companion object {
@@ -477,3 +471,9 @@ abstract class DamCoNuong : KeiSource() {
 
     override fun getFilterList(data: JsonElement?): FilterList = getFilters(data?.parseAs<List<GenreOption>>())
 }
+
+@Serializable
+class GenreOption(
+    val id: Int,
+    val name: String,
+)
