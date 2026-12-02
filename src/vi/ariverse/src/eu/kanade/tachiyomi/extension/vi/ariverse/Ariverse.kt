@@ -272,10 +272,16 @@ abstract class Ariverse :
         val storySlug = segments[2]
         val chapterSlug = segments[3]
         val url = "$apiUrl/stories/$storySlug/chapters/$chapterSlug".toHttpUrl()
-        val chapterDetail = client.get(url, Fetch.XHR).parseAs<ChapterDetailResponse>().data
+        var chapterDetail = client.get(url, Fetch.XHR).parseAs<ChapterDetailResponse>().data
+
+        if (chapterDetail.contentLocked && cachedAuthToken == null) {
+            retryLoginCheck()
+            if (cachedAuthToken != null) {
+                chapterDetail = client.get(url, Fetch.XHR).parseAs<ChapterDetailResponse>().data
+            }
+        }
 
         if (chapterDetail.contentLocked) {
-            if (cachedAuthToken == null) retryLoginCheck()
             val hint = chapterDetail.contentGatingMessage
                 ?.takeUnless { it.isBlank() }
                 ?.let { "\n($it)" }
