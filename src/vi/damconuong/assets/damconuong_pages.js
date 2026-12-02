@@ -1,38 +1,24 @@
-// Injected as <script type="module">, so the reader's decoder module can be imported.
-// The reader's own decoder derives the key, signs the token, decrypts the page list and
-// paints the descrambled page, so none of that has to be reproduced here.
 (async () => {
-    // The hook substitutes these names per run, so the capture script never depends on
-    // a fixed global that a page script could shadow.
     const pass = window.__DCN_PASS_NAME__;
     const reject = window.__DCN_REJECT_NAME__;
     if (!pass || !reject) return;
 
-    // The site's own reader fetches the page list, and the hook records that response, so
-    // neither the endpoint path nor its headers have to be reproduced here.
     const CAPTURED = window.__dcnCaptured || [];
 
-    // WebP keeps a descrambled page around 90 KB where PNG needs about 1 MB.
     const OUTPUT_MIME = "image/webp";
     const OUTPUT_QUALITY = 0.9;
 
     const RETRIES = 10;
     const RETRY_DELAY_MS = 800;
 
-    // How long to wait for the reader's own page-list response to show up in the capture.
-    // The site fetches it while the page loads, so it is normally already there.
     const CAPTURE_POLLS = 30;
     const CAPTURE_POLL_DELAY_MS = 100;
 
     const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
     let lastError = null;
 
-    // The reader marks its container with the cipher attributes, so that is the anchor
-    // to follow rather than an id or class that a redesign can rename.
     const findReader = () => document.querySelector("[data-cipher-path]");
 
-    // Chapter images are the only elements the reader numbers, and the number is the
-    // page order, so neither a class name nor DOM order has to be trusted.
     const collectImages = (root) => {
         const images = [...root.querySelectorAll("img[data-index]")];
         if (!images.length) return null;
@@ -45,8 +31,6 @@
 
     const isProtected = (root) => Boolean(root.dataset.cipherDecoder && root.dataset.cipherPath);
 
-    // The page image is fetched and handed to the canvas as a blob URL, which is
-    // same-origin, so the canvas stays readable without asking the CDN for CORS.
     const loadImage = async (src) => {
         const response = await fetch(src);
         if (!response.ok) throw new Error("image " + response.status);
@@ -63,8 +47,6 @@
         }
     };
 
-    // The reader's own paint() descrambles the strips into the canvas, so the scramble
-    // algorithm never has to be reproduced here.
     const paintPage = async (reader, page) => {
         const img = await loadImage(page.src);
         const canvas = document.createElement("canvas");
@@ -78,7 +60,6 @@
         const path = root.dataset.cipherPath;
         if (!decoder || !path) return null;
 
-        // The attribute is site-relative, and import() has no base URL of its own.
         const module = await import(new URL(decoder, document.baseURI).href);
         const reader = module.default;
         if (!reader || typeof reader.open !== "function") {
@@ -87,9 +68,6 @@
         }
 
         const pages = await reader.open(path, async (suffix) => {
-            // The reader asks for the page list by path suffix; the hook already recorded
-            // the response the site fetched for it, so wait for that instead of issuing a
-            // request whose headers would have to be guessed.
             for (let i = 0; i < CAPTURE_POLLS; i++) {
                 const hit = CAPTURED.find((entry) => entry.url.endsWith(suffix));
                 if (hit) return JSON.parse(hit.body);
@@ -102,8 +80,6 @@
             return null;
         }
 
-        // A scrambled page is only usable once the reader has painted it, so every page
-        // carrying a key is painted here and sent as image data instead of a URL.
         const out = [];
         for (const page of pages) {
             const src = String((page && page.src) || "");
@@ -121,11 +97,7 @@
         return out;
     };
 
-    // Returns the payload to send, or null when the reader is not ready yet.
     const attempt = async () => {
-        // A cipher chapter's images are scrambled strips; only the decoder can order
-        // them, so a failure here must not hand back unusable URLs. A reader element
-        // without both cipher attributes is a plain chapter, so the DOM is enough.
         const root = findReader();
         if (root && isProtected(root)) {
             try {

@@ -55,7 +55,7 @@ abstract class DamCoNuong : KeiSource() {
     override fun OkHttpClient.Builder.configureClient(): OkHttpClient.Builder = addInterceptor { chain ->
         val request = chain.request()
         if (request.url.host != CACHE_HOST) return@addInterceptor chain.proceed(request)
-        val file = File("/" + request.url.pathSegments.joinToString("/"))
+        val file = File(pageCacheDir, request.url.pathSegments.joinToString("/"))
         val bytes = file.takeIf(File::exists)?.readBytes()
         Response.Builder()
             .request(request)
@@ -306,13 +306,14 @@ abstract class DamCoNuong : KeiSource() {
             throw Exception("Invalid chapter url: ${chapter.url}")
         }
 
+        sweepPageCache()
+
         val chapterUrl = getChapterUrl(chapter)
         return cachedPages(chapterUrl)
             ?: captureMutex.withLock {
                 cachedPages(chapterUrl) ?: capturePages(chapterUrl).also { remember(chapterUrl, it) }
             }
     }
-
     private fun cachedPages(chapterUrl: String): List<Page>? = synchronized(pageCaptures) { pageCaptures[chapterUrl] }
 
     private fun remember(chapterUrl: String, pages: List<Page>) = synchronized(pageCaptures) {
@@ -320,11 +321,6 @@ abstract class DamCoNuong : KeiSource() {
         pageCaptures[chapterUrl] = pages
     }
 
-    /**
-     * Reads the page list with the reader's own decoder module, so the site's key
-     * derivation, token signing, decryption and descrambling never have to be
-     * reproduced here. Scrambled pages come back already painted, as image data.
-     */
     private suspend fun capturePages(chapterUrl: String): List<Page> {
         val bridgeName = randomName()
         val errorBridgeName = randomName()
@@ -367,9 +363,6 @@ abstract class DamCoNuong : KeiSource() {
 
             injectAtDocumentStart(hookScript, setOf(siteOrigin))
 
-            // The reader's decoder is an ES module, so the capture script has to run as
-            // one; evaluateJavascript would run it as a classic script where import()
-            // fails. Frames finish too, and only the chapter document has the reader.
             onPageFinished { url ->
                 if (injected) return@onPageFinished
                 val path = url.toHttpUrlOrNull()?.encodedPath?.trimEnd('/') ?: return@onPageFinished
@@ -421,6 +414,13 @@ abstract class DamCoNuong : KeiSource() {
         }.getOrNull()
     }
 
+    private fun sweepPageCache() {
+        val cutoff = System.currentTimeMillis() - 1.days.inWholeMilliseconds
+        pageCacheDir.listFiles()?.forEach {
+            if (it.name.endsWith(CACHE_FILE_SUFFIX) && it.lastModified() < cutoff) it.delete()
+        }
+    }
+
     private val pageCacheDir: File get() = applicationContext.cacheDir.apply { mkdirs() }
 
     private fun asset(name: String) = javaClass.getResource("/assets/$name")!!.readText()
@@ -446,6 +446,7 @@ abstract class DamCoNuong : KeiSource() {
 
     private companion object {
         private const val CACHE_HOST = "damconuong-cache.local"
+        private const val CACHE_FILE_SUFFIX = ".bin"
         private val IMAGE_MEDIA_TYPE = "image/webp".toMediaType()
         private const val MAX_DETAIL_LENGTH = 200
     }

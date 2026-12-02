@@ -1,7 +1,4 @@
 (() => {
-    // Runs before any page script. Records the JSON responses the reader fetches, so the
-    // capture script can reuse the page list the site already downloaded instead of
-    // reproducing the request and its headers itself.
     const CAPTURE_LIMIT = 20;
 
     const captured = [];
@@ -27,8 +24,6 @@
     };
     window.__dcnCaptured = captured;
 
-    // Exposes the two bridge senders the capture script calls back through. The names are
-    // substituted per run so a page script cannot collide with them.
     window.__DCN_PASS_NAME__ = (payload) => {
         try {
             window.__DCN_BRIDGE__.postMessage(payload);
