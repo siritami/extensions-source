@@ -1,5 +1,6 @@
 package eu.kanade.tachiyomi.extension.vi.damconuong
 
+import android.webkit.WebResourceResponse
 import eu.kanade.tachiyomi.source.model.Filter
 import eu.kanade.tachiyomi.source.model.FilterList
 import eu.kanade.tachiyomi.source.model.MangasPage
@@ -18,6 +19,7 @@ import keiyoushi.utils.firstInstanceOrNull
 import keiyoushi.utils.parseAs
 import keiyoushi.utils.runWebView
 import keiyoushi.utils.toJsonElement
+import keiyoushi.utils.toJsonString
 import keiyoushi.utils.tryParseDate
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -26,6 +28,7 @@ import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.JsonElement
 import okhttp3.HttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrl
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.Interceptor
 import okhttp3.OkHttpClient
 import org.jsoup.nodes.Document
@@ -325,26 +328,66 @@ abstract class DamCoNuong : KeiSource() {
      */
     private suspend fun capturePages(chapterUrl: String): PagesPayload {
         val bridgeName = randomName()
+        val errorBridgeName = randomName()
+        val passName = randomName()
+        val rejectName = randomName()
+        val siteHost = baseUrl.toHttpUrl().host
         val siteOrigin = chapterUrl.toHttpUrl().run { "$scheme://$host" }
-        val hookScript = asset("damconuong_hook.js").replace("__DCN_BRIDGE__", bridgeName)
+        val hookScript = asset("damconuong_hook.js")
+            .replace("__DCN_PASS_NAME__", passName)
+            .replace("__DCN_REJECT_NAME__", rejectName)
+            .replace("__DCN_BRIDGE__", bridgeName)
+            .replace("__DCN_ERROR_BRIDGE__", errorBridgeName)
+        val captureScript = asset("damconuong_pages.js")
+            .replace("__DCN_PASS_NAME__", passName)
+            .replace("__DCN_REJECT_NAME__", rejectName)
+        var injected = false
 
         val message = runWebView<String>(timeout = 60.seconds) {
+            val emptyResponse = WebResourceResponse("text/plain", "utf-8", "".byteInputStream())
+            interceptRequest { request ->
+                val requestUrl = request.url?.toString()?.toHttpUrlOrNull()
+                    ?: return@interceptRequest emptyResponse
+                val host = requestUrl.host
+                val isImage = request.requestHeaders["Accept"]?.startsWith("image/") == true
+                val allowed = host == siteHost ||
+                    host.endsWith(".$siteHost") ||
+                    host == "challenges.cloudflare.com" ||
+                    host.endsWith(".challenges.cloudflare.com") ||
+                    isImage
+                if (allowed) null else emptyResponse
+            }
+
             webMessageBridge(bridgeName, setOf(siteOrigin)) { payload ->
                 resolve(payload)
             }
+            webMessageBridge(errorBridgeName, setOf(siteOrigin)) { message ->
+                reject(Exception(message))
+            }
 
-            // The reader's decoder module is only importable once the page's own
-            // scripts have run, so the hook is evaluated after the page finishes.
-            // Frames finish too, and only the chapter document has the reader.
+            injectAtDocumentStart(hookScript, setOf(siteOrigin))
+
+            // The reader's decoder is an ES module, so the capture script has to run as
+            // one; evaluateJavascript would run it as a classic script where import()
+            // fails. Frames finish too, and only the chapter document has the reader.
             onPageFinished { url ->
-                if (url == chapterUrl) evaluateJs(hookScript)
+                if (injected || url.toHttpUrlOrNull()?.encodedPath != chapterUrl.toHttpUrl().encodedPath) return@onPageFinished
+                injected = true
+                evaluateJs(
+                    "(function(){var s=document.createElement('script');" +
+                        "s.type='module';s.textContent=" + captureScript.toJsonString() + ";" +
+                        "document.documentElement.appendChild(s);})()",
+                )
             }
             loadUrl(chapterUrl)
         }
 
         val result = message.parseAs<CaptureResult>()
         if (result.error == "login") throw LoginRequiredException()
-        if (result.error != null) throw Exception("Không tải được danh sách ảnh: ${result.error}")
+        if (result.error != null) {
+            val detail = result.detail?.let { " ($it)" }.orEmpty()
+            throw Exception("Không tải được danh sách ảnh: ${result.error}$detail")
+        }
 
         val pages = result.pages.orEmpty()
         if (pages.isEmpty()) throw Exception("Không tìm thấy ảnh của chương này")
@@ -362,6 +405,7 @@ abstract class DamCoNuong : KeiSource() {
         @SerialName("p") val pages: List<String>? = null,
         @SerialName("s") val scrambleKeys: List<String?>? = null,
         val error: String? = null,
+        val detail: String? = null,
     )
 
     private class LoginRequiredException : Exception("Truyện này cần đăng nhập webview bằng tài khoản phù hợp để xem")
