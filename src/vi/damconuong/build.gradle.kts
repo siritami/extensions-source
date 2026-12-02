@@ -13,7 +13,7 @@ keiyoushi {
     source {
         lang = "vi"
         baseUrl {
-            custom("https://damconuong.help")
+            custom("https://damconuong.cafe")
         }
     }
 
@@ -24,5 +24,4 @@ keiyoushi {
 
 dependencies {
     implementation(project(":lib:imagedecoder"))
-    implementation(project(":lib:synchrony"))
 }

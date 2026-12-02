@@ -15,13 +15,14 @@ import keiyoushi.source.SMangaUpdate
 import keiyoushi.utils.asJsoup
 import keiyoushi.utils.attrOrNull
 import keiyoushi.utils.firstInstanceOrNull
-import keiyoushi.utils.getPreferencesLazy
 import keiyoushi.utils.parseAs
+import keiyoushi.utils.runWebView
 import keiyoushi.utils.toJsonElement
 import keiyoushi.utils.tryParseDate
-import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.withContext
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.serialization.SerialName
+import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.JsonElement
 import okhttp3.HttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrl
@@ -44,8 +45,6 @@ abstract class DamCoNuong : KeiSource() {
         addInterceptor(ScrambleInterceptor())
         addInterceptor(ajaxInterceptor())
     }
-
-    private val preferences by getPreferencesLazy()
 
     private fun ajaxInterceptor() = Interceptor { chain ->
         val request = chain.request()
@@ -290,17 +289,20 @@ abstract class DamCoNuong : KeiSource() {
 
     // =============================== Pages ================================
 
+    private val pageCaptures = LinkedHashMap<String, PagesPayload>(11, 0.75f, true)
+    private val captureMutex = Mutex()
+
     override suspend fun getPageList(chapter: SChapter): List<Page> {
         val segments = chapter.url.trimStart('/').split('/')
-        val mangaSlug = segments.getOrNull(1)
-        val chapterSlug = segments.getOrNull(2)
-        if (mangaSlug.isNullOrEmpty() || chapterSlug.isNullOrEmpty()) {
+        if (segments.getOrNull(1).isNullOrEmpty() || segments.getOrNull(2).isNullOrEmpty()) {
             throw Exception("Invalid chapter url: ${chapter.url}")
         }
 
-        val path = "$mangaSlug/$chapterSlug"
-        val chapterPage = client.get(getChapterUrl(chapter), Fetch.DOCUMENT).asJsoup()
-        val payload = fetchPagesPayload(mangaSlug, chapterSlug, path, chapterPage)
+        val chapterUrl = getChapterUrl(chapter)
+        val payload = cachedPayload(chapterUrl)
+            ?: captureMutex.withLock {
+                cachedPayload(chapterUrl) ?: capturePages(chapterUrl).also { remember(chapterUrl, it) }
+            }
 
         return payload.pages.mapIndexedNotNull { index, src ->
             if (src.isBlank()) return@mapIndexedNotNull null
@@ -310,62 +312,59 @@ abstract class DamCoNuong : KeiSource() {
         }
     }
 
-    private suspend fun fetchPagesPayload(
-        mangaSlug: String,
-        chapterSlug: String,
-        path: String,
-        chapterPage: Document,
-    ): PagesPayload {
-        val secret = loadSecret(chapterPage)
-        try {
-            return decryptPages(mangaSlug, chapterSlug, path, secret)
-        } catch (e: Exception) {
-            if (e is CancellationException || e is LoginRequiredException) throw e
-            // Any failure — rejected token, unexpected response body, decrypt or
-            // parse error — may come from a stale cached secret key. Retry once
-            // with a freshly scraped key before giving up.
-            return decryptPages(mangaSlug, chapterSlug, path, loadSecret(chapterPage, knownStale = true))
+    private fun cachedPayload(chapterUrl: String): PagesPayload? = synchronized(pageCaptures) { pageCaptures[chapterUrl] }
+
+    private fun remember(chapterUrl: String, payload: PagesPayload) = synchronized(pageCaptures) {
+        if (pageCaptures.size >= 10) pageCaptures.remove(pageCaptures.entries.first().key)
+        pageCaptures[chapterUrl] = payload
+    }
+
+    /**
+     * Reads the page list with the reader's own decoder module, so the site's key
+     * derivation, token signing and decryption never have to be reproduced here.
+     */
+    private suspend fun capturePages(chapterUrl: String): PagesPayload {
+        val bridgeName = randomName()
+        val siteOrigin = chapterUrl.toHttpUrl().run { "$scheme://$host" }
+        val hookScript = asset("damconuong_hook.js").replace("__DCN_BRIDGE__", bridgeName)
+
+        val message = runWebView<String>(timeout = 60.seconds) {
+            webMessageBridge(bridgeName, setOf(siteOrigin)) { payload ->
+                resolve(payload)
+            }
+
+            // The reader's decoder module is only importable once the page's own
+            // scripts have run, so the hook is evaluated after the page finishes.
+            // Frames finish too, and only the chapter document has the reader.
+            onPageFinished { url ->
+                if (url == chapterUrl) evaluateJs(hookScript)
+            }
+            loadUrl(chapterUrl)
         }
+
+        val result = message.parseAs<CaptureResult>()
+        if (result.error == "login") throw LoginRequiredException()
+        if (result.error != null) throw Exception("Không tải được danh sách ảnh: ${result.error}")
+
+        val pages = result.pages.orEmpty()
+        if (pages.isEmpty()) throw Exception("Không tìm thấy ảnh của chương này")
+        return PagesPayload(pages = pages, scrambleKeys = result.scrambleKeys)
     }
 
-    private suspend fun decryptPages(
-        mangaSlug: String,
-        chapterSlug: String,
-        path: String,
-        secret: ByteArray,
-    ): PagesPayload {
-        val (token, body) = fetchPages(mangaSlug, chapterSlug, secret)
-        return PagesCrypto.decryptPages(body.parseAs<PagesResponse>().encrypted, token, path)
-    }
+    private fun asset(name: String) = javaClass.getResource("/assets/$name")!!.readText()
 
-    private suspend fun loadSecret(chapterPage: Document, knownStale: Boolean = false): ByteArray = withContext(Dispatchers.IO) {
-        DecoderSecret.load(client, baseUrl, chapterPage, headers, preferences, knownStale)
-    }
+    private fun randomName() = (1..(10..20).random())
+        .map { (('a'..'z') + ('A'..'Z')).random() }
+        .joinToString("")
 
-    private suspend fun fetchPages(mangaSlug: String, chapterSlug: String, secret: ByteArray): Pair<String, String> {
-        PagesCrypto.load(secret)
-        val token = PagesCrypto.token(mangaSlug, chapterSlug)
-        return token to fetchPagesJson(mangaSlug, chapterSlug, token)
-    }
-
-    private class InvalidPagesTokenException : Exception("Pages token rejected by the site")
+    @Serializable
+    private class CaptureResult(
+        @SerialName("p") val pages: List<String>? = null,
+        @SerialName("s") val scrambleKeys: List<String?>? = null,
+        val error: String? = null,
+    )
 
     private class LoginRequiredException : Exception("Truyện này cần đăng nhập webview bằng tài khoản phù hợp để xem")
-
-    private suspend fun fetchPagesJson(mangaSlug: String, chapterSlug: String, token: String): String {
-        val cUrl = "$baseUrl/_c/mangas/$mangaSlug/chapters/$chapterSlug/pages?_=$token"
-        val text = client.get(cUrl, Fetch.XHR, ensureSuccess = false).use { it.body.string() }
-        if (text.contains("\"e\":")) {
-            return text
-        }
-        if (isLoginRequired(text)) {
-            throw LoginRequiredException()
-        }
-        // A wrong token signature makes the site answer with an HTML error page
-        // instead of a JSON "invalid_token" body. Treat every unexpected response
-        // as a token failure so the key gets re-scraped and retried.
-        throw InvalidPagesTokenException()
-    }
 
     // ============================== Filters ===============================
 
