@@ -13,6 +13,7 @@ import keiyoushi.network.get
 import keiyoushi.network.rateLimit
 import keiyoushi.source.KeiSource
 import keiyoushi.source.SMangaUpdate
+import keiyoushi.utils.applicationContext
 import keiyoushi.utils.asJsoup
 import keiyoushi.utils.attrOrNull
 import keiyoushi.utils.firstInstanceOrNull
@@ -29,11 +30,16 @@ import kotlinx.serialization.json.JsonElement
 import okhttp3.HttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
-import okhttp3.Interceptor
+import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
+import okhttp3.Protocol
+import okhttp3.Response
+import okhttp3.ResponseBody.Companion.toResponseBody
 import org.jsoup.nodes.Document
+import java.io.File
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
+import java.util.Base64
 import java.util.Locale
 import kotlin.time.Clock
 import kotlin.time.Duration.Companion.days
@@ -43,23 +49,22 @@ import kotlin.time.Duration.Companion.seconds
 
 @Source
 abstract class DamCoNuong : KeiSource() {
-    override fun OkHttpClient.Builder.configureClient(): OkHttpClient.Builder = apply {
-        rateLimit(3)
-        addInterceptor(ScrambleInterceptor())
-        addInterceptor(ajaxInterceptor())
-    }
-
-    private fun ajaxInterceptor() = Interceptor { chain ->
+    // Scrambled pages are painted by the site's own decoder inside the WebView and spooled
+    // to the cache dir; their imageUrl points at a sentinel host that this interceptor
+    // serves from disk, ahead of the rate limiter.
+    override fun OkHttpClient.Builder.configureClient(): OkHttpClient.Builder = addInterceptor { chain ->
         val request = chain.request()
-        if (request.url.encodedPath.startsWith("/_c/")) {
-            val newRequest = request.newBuilder()
-                .header("X-Requested-With", "XMLHttpRequest")
-                .header("Accept", "application/json")
-                .build()
-            return@Interceptor chain.proceed(newRequest)
-        }
-        chain.proceed(request)
-    }
+        if (request.url.host != CACHE_HOST) return@addInterceptor chain.proceed(request)
+        val file = File("/" + request.url.pathSegments.joinToString("/"))
+        val bytes = file.takeIf(File::exists)?.readBytes()
+        Response.Builder()
+            .request(request)
+            .protocol(Protocol.HTTP_1_1)
+            .code(if (bytes != null) 200 else 404)
+            .message(if (bytes != null) "OK" else "Not Found")
+            .body((bytes ?: ByteArray(0)).toResponseBody(IMAGE_MEDIA_TYPE))
+            .build()
+    }.rateLimit(3)
 
     // ============================== Popular ===============================
 
@@ -292,7 +297,7 @@ abstract class DamCoNuong : KeiSource() {
 
     // =============================== Pages ================================
 
-    private val pageCaptures = LinkedHashMap<String, PagesPayload>(11, 0.75f, true)
+    private val pageCaptures = LinkedHashMap<String, List<Page>>(11, 0.75f, true)
     private val captureMutex = Mutex()
 
     override suspend fun getPageList(chapter: SChapter): List<Page> {
@@ -302,31 +307,25 @@ abstract class DamCoNuong : KeiSource() {
         }
 
         val chapterUrl = getChapterUrl(chapter)
-        val payload = cachedPayload(chapterUrl)
+        return cachedPages(chapterUrl)
             ?: captureMutex.withLock {
-                cachedPayload(chapterUrl) ?: capturePages(chapterUrl).also { remember(chapterUrl, it) }
+                cachedPages(chapterUrl) ?: capturePages(chapterUrl).also { remember(chapterUrl, it) }
             }
-
-        return payload.pages.mapIndexedNotNull { index, src ->
-            if (src.isBlank()) return@mapIndexedNotNull null
-            val key = payload.scrambleKeys?.getOrNull(index)?.takeIf { it.isNotEmpty() }
-            val imageUrl = if (key != null) "$src#$key" else src
-            Page(index, url = imageUrl, imageUrl = imageUrl)
-        }
     }
 
-    private fun cachedPayload(chapterUrl: String): PagesPayload? = synchronized(pageCaptures) { pageCaptures[chapterUrl] }
+    private fun cachedPages(chapterUrl: String): List<Page>? = synchronized(pageCaptures) { pageCaptures[chapterUrl] }
 
-    private fun remember(chapterUrl: String, payload: PagesPayload) = synchronized(pageCaptures) {
+    private fun remember(chapterUrl: String, pages: List<Page>) = synchronized(pageCaptures) {
         if (pageCaptures.size >= 10) pageCaptures.remove(pageCaptures.entries.first().key)
-        pageCaptures[chapterUrl] = payload
+        pageCaptures[chapterUrl] = pages
     }
 
     /**
      * Reads the page list with the reader's own decoder module, so the site's key
-     * derivation, token signing and decryption never have to be reproduced here.
+     * derivation, token signing, decryption and descrambling never have to be
+     * reproduced here. Scrambled pages come back already painted, as image data.
      */
-    private suspend fun capturePages(chapterUrl: String): PagesPayload {
+    private suspend fun capturePages(chapterUrl: String): List<Page> {
         val bridgeName = randomName()
         val errorBridgeName = randomName()
         val passName = randomName()
@@ -341,13 +340,14 @@ abstract class DamCoNuong : KeiSource() {
         val captureScript = asset("damconuong_pages.js")
             .replace("__DCN_PASS_NAME__", passName)
             .replace("__DCN_REJECT_NAME__", rejectName)
+        val chapterPath = chapterUrl.toHttpUrl().encodedPath.trimEnd('/')
         var injected = false
 
-        val message = runWebView<String>(timeout = 60.seconds) {
+        val message = runWebView<String>(timeout = 120.seconds) {
             val emptyResponse = WebResourceResponse("text/plain", "utf-8", "".byteInputStream())
             interceptRequest { request ->
                 val requestUrl = request.url?.toString()?.toHttpUrlOrNull()
-                    ?: return@interceptRequest emptyResponse
+                    ?: return@interceptRequest null
                 val host = requestUrl.host
                 val isImage = request.requestHeaders["Accept"]?.startsWith("image/") == true
                 val allowed = host == siteHost ||
@@ -371,7 +371,9 @@ abstract class DamCoNuong : KeiSource() {
             // one; evaluateJavascript would run it as a classic script where import()
             // fails. Frames finish too, and only the chapter document has the reader.
             onPageFinished { url ->
-                if (injected || url.toHttpUrlOrNull()?.encodedPath != chapterUrl.toHttpUrl().encodedPath) return@onPageFinished
+                if (injected) return@onPageFinished
+                val path = url.toHttpUrlOrNull()?.encodedPath?.trimEnd('/') ?: return@onPageFinished
+                if (path != chapterPath) return@onPageFinished
                 injected = true
                 evaluateJs(
                     "(function(){var s=document.createElement('script');" +
@@ -385,14 +387,41 @@ abstract class DamCoNuong : KeiSource() {
         val result = message.parseAs<CaptureResult>()
         if (result.error == "login") throw LoginRequiredException()
         if (result.error != null) {
-            val detail = result.detail?.let { " ($it)" }.orEmpty()
+            val detail = result.detail?.let { " ($it)" }?.take(MAX_DETAIL_LENGTH).orEmpty()
             throw Exception("Không tải được danh sách ảnh: ${result.error}$detail")
         }
 
-        val pages = result.pages.orEmpty()
+        val entries = result.pages.orEmpty()
+        if (entries.isEmpty()) throw Exception("Không tìm thấy ảnh của chương này")
+
+        val sessionTag = randomName()
+        val pages = entries.mapIndexedNotNull { index, entry ->
+            val src = entry.src.orEmpty()
+            val data = entry.data
+            val imageUrl = when {
+                data != null -> spoolPage(data, sessionTag, index) ?: return@mapIndexedNotNull null
+                src.isNotBlank() -> src
+                else -> return@mapIndexedNotNull null
+            }
+            Page(index, url = imageUrl, imageUrl = imageUrl)
+        }
         if (pages.isEmpty()) throw Exception("Không tìm thấy ảnh của chương này")
-        return PagesPayload(pages = pages, scrambleKeys = result.scrambleKeys)
+        return pages
     }
+
+    /** Writes a painted page to the cache dir and returns the sentinel URL that serves it. */
+    private fun spoolPage(dataUri: String, sessionTag: String, index: Int): String? {
+        val comma = dataUri.indexOf(',')
+        if (comma <= 0) return null
+        return runCatching {
+            val bytes = Base64.getDecoder().decode(dataUri.substring(comma + 1))
+            val file = File(pageCacheDir, "$sessionTag-$index.bin")
+            file.writeBytes(bytes)
+            "https://$CACHE_HOST/${file.name}"
+        }.getOrNull()
+    }
+
+    private val pageCacheDir: File get() = applicationContext.cacheDir.apply { mkdirs() }
 
     private fun asset(name: String) = javaClass.getResource("/assets/$name")!!.readText()
 
@@ -401,14 +430,25 @@ abstract class DamCoNuong : KeiSource() {
         .joinToString("")
 
     @Serializable
+    private class CaptureEntry(
+        val src: String? = null,
+        val data: String? = null,
+    )
+
+    @Serializable
     private class CaptureResult(
-        @SerialName("p") val pages: List<String>? = null,
-        @SerialName("s") val scrambleKeys: List<String?>? = null,
+        @SerialName("p") val pages: List<CaptureEntry>? = null,
         val error: String? = null,
         val detail: String? = null,
     )
 
     private class LoginRequiredException : Exception("Truyện này cần đăng nhập webview bằng tài khoản phù hợp để xem")
+
+    private companion object {
+        private const val CACHE_HOST = "damconuong-cache.local"
+        private val IMAGE_MEDIA_TYPE = "image/webp".toMediaType()
+        private const val MAX_DETAIL_LENGTH = 200
+    }
 
     // ============================== Filters ===============================
 
