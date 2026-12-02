@@ -937,6 +937,44 @@ an independent request or other meaningful extra work. In that case, guard the
 extra request with the corresponding flag and return the existing value when it
 was not requested.
 
+When details and chapters come from **separate endpoints**, pass the lambdas to
+`SMangaUpdate` directly — `KeiSource` already runs `manga` and `chapters`
+concurrently. Do not wrap them in your own `coroutineScope`/`async`/`await`
+plumbing:
+
+```kotlin
+override suspend fun fetchMangaUpdate(
+    manga: SManga,
+    chapters: List<SChapter>,
+    fetchDetails: Boolean,
+    fetchChapters: Boolean,
+): SMangaUpdate {
+    loadAuthToken()
+    return SMangaUpdate(
+        manga = {
+            if (fetchDetails) {
+                client.get("$baseUrl/api/comics/${manga.url}", Fetch.XHR)
+                    .parseAs<ComicDto>().toSManga()
+            } else {
+                manga
+            }
+        },
+        chapters = {
+            if (fetchChapters) {
+                client.get("$baseUrl/api/comics/${manga.url}/chapters", Fetch.XHR)
+                    .parseAs<ChapterListDto>().toSChapters()
+            } else {
+                chapters
+            }
+        },
+    )
+}
+```
+
+Note `loadAuthToken()` and other shared preparation stay in `fetchMangaUpdate`'s
+body, before constructing the `SMangaUpdate` — they run once eagerly, not inside
+the concurrent lambdas.
+
 
 ## Relative timestamps with `Clock.System.now()`
 
@@ -1287,3 +1325,103 @@ This also makes nullable API fields trivial to handle: when a source starts
 returning `chapterNumber: null` for some entries, the DTO becomes
 `String? = null` and nothing else changes — those chapters simply fall back to
 app-side name recognition.
+
+## Memo Is a Cache — Don't Refetch What It Doesn't Have
+
+When a feature keys off a memo value (e.g. `fetchRelatedMangaList` needing a taxonomy slug stored during details parsing), read the memo and return empty/skip if absent. Do **not** fall back to a network fetch just to recover it:
+
+```kotlin
+// ❌ Don't — hidden extra request, plus runCatching swallowing real errors
+val genreSlug = manga.memo["genreSlug"]?.stringOrNull
+    ?: runCatching { getStoryDetail(slug).genres?.firstOrNull()?.slug }.getOrNull()
+    ?: return emptyList()
+
+// ✅ Do — memo hit or nothing
+val genreSlug = manga.memo["genreSlug"]?.stringOrNull ?: return emptyList()
+```
+
+A memo written only in the full-details mapper is always present once details have been fetched — and the related-manga tab is opened from the details screen, so details are guaranteed fresh. The fallback therefore fires only for entries whose details were never fetched, where a silent extra request costs time and can cascade into more failure modes. Note the distinction from identifiers needed for *updates* (see "Store Request Identifiers in Memo"): those get a network fallback because old library entries predate the memo and updates must not break. Optional convenience data does not.
+
+## Index URL Path Segments Directly — No Empty Fallbacks
+
+When a chapter or manga `url` is a fixed-shape relative path the extension itself wrote (e.g. `/comic/story/<story>/<chapter>`), extract segments with `HttpUrl.pathSegments` and index them directly:
+
+```kotlin
+// ❌ Don't — manual splitting plus silent empty fallbacks
+val parts = chapter.url.trim('/').split("/")
+val storySlug = parts.getOrElse(2) { "" }
+val chapterSlug = parts.getOrElse(3) { "" }
+
+// ✅ Do — pathSegments handles slashes, failures throw loudly
+val segments = (baseUrl + chapter.url).toHttpUrl().pathSegments
+val storySlug = segments[2]
+val chapterSlug = segments[3]
+```
+
+- `HttpUrl` parsing normalizes leading/trailing/duplicate slashes — no manual `trim('/')` dance.
+- A relative `chapter.url`/`manga.url` is resolved against `baseUrl` before parsing.
+- **Never fall back to `""` for mandatory segments.** An empty slug produces a malformed API URL (`/stories//chapters/`) that fails far away from the real cause with a confusing error. Indexing directly throws `IndexOutOfBoundsException` at the exact broken assumption, which is what you want — per the mandatory-fields rule, fail loudly instead of hiding malformed data. The extension writes these URLs itself, so a missing segment means a bug in the URL construction, not user input to be tolerant of.
+
+## Don't Spin Up a WebView on Every Request for Login Tokens
+
+`getLocalStorage(baseUrl, key)` spawns a WebView and loads the site on **every
+call** — several seconds each. Never call it unconditionally per request.
+Two failure modes to avoid:
+
+- **Cache once, never re-read:** users who log in via WebView *after* the first
+  read must restart the app for the extension to notice.
+- **Re-read whenever the cache is empty:** while logged out, every single
+  request (popular, latest, search, details — often in parallel) spawns a
+  WebView, making the app sluggish and hammering the site.
+
+Instead, cache the token, remember the logged-out state, and re-arm the check
+only when an auth-dependent access actually fails — at that point the user may
+have just logged in, so one re-read is justified:
+
+```kotlin
+@Volatile
+private var cachedAuthToken: String? = null
+
+@Volatile
+private var notLoggedIn = false
+
+private val authMutex = Mutex()
+
+private suspend fun loadAuthToken() {
+    if (cachedAuthToken != null || notLoggedIn) return
+    authMutex.withLock {
+        if (cachedAuthToken == null && !notLoggedIn) {
+            val token = runCatching { getLocalStorage(baseUrl, "token") }.getOrNull()
+            if (token.isNullOrBlank()) {
+                notLoggedIn = true // skip further WebView reads while logged out
+            } else {
+                cachedAuthToken = token
+            }
+        }
+    }
+}
+
+private suspend fun retryLoginCheck() {
+    authMutex.withLock { notLoggedIn = false }
+    loadAuthToken()
+}
+```
+
+Call `retryLoginCheck()` inside failure paths that auth would fix — a 401/403
+story detail, a locked chapter — then retry the request once:
+
+```kotlin
+var response = client.get(url, Fetch.XHR, ensureSuccess = false)
+if (!response.isSuccessful && cachedAuthToken == null) {
+    response.close()
+    retryLoginCheck()
+    response = client.get(url, Fetch.XHR, ensureSuccess = false)
+}
+```
+
+When the site signals login through **cookies** instead of localStorage, the
+cheaper variant from `TheBlank` applies: hash the cookie jar
+(`client.cookieJar.loadForRequest(url).map { "${it.name}=${it.value}" }.sorted().hashCode()`),
+compare before every request (no WebView involved), and re-verify the login
+state only when the hash changes — login/logout via WebView always rewrites
+cookies, so unchanged cookies prove nothing changed.
