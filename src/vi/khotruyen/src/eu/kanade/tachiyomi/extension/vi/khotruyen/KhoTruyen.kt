@@ -87,9 +87,10 @@ abstract class KhoTruyen :
         sort: String,
         genres: List<String> = emptyList(),
         perPage: Int = 20,
+        rating: String? = contentMode.rating,
     ): HttpUrl = "$apiUrl/api/stories".toHttpUrl().newBuilder().apply {
         addQueryParameter("filter", "manga")
-        contentMode.rating?.let { addQueryParameter("rating", it) }
+        rating?.let { addQueryParameter("rating", it) }
         addQueryParameter("sort", sort)
         addQueryParameter("page", page.toString())
         addQueryParameter("perPage", perPage.toString())
@@ -168,8 +169,11 @@ abstract class KhoTruyen :
 
     override suspend fun fetchFilterData(): JsonElement {
         val genres = loadGenres()
-        val used = usedGenreSlugs(genres)
-        return genres.filter { it.slug in used }.toJsonElement()
+        return coroutineScope {
+            val safe = async { usedGenreSlugs(genres, ContentMode.MANGA) }
+            val adult = async { usedGenreSlugs(genres, ContentMode.HENTAI) }
+            FilterData(genres, safe.await(), adult.await()).toJsonElement()
+        }
     }
 
     private suspend fun loadGenres(): List<Genre> {
@@ -195,39 +199,51 @@ abstract class KhoTruyen :
      * Genre slugs this source's catalog uses. The site's genre list covers every content type, so
      * without this it offers genres with nothing behind them.
      */
-    private suspend fun usedGenreSlugs(genres: List<Genre>): Set<String> {
-        val first = catalogPage(1)
-        if (first.meta.totalPages > catalogScanPages) return probeGenreSlugs(genres)
+    private suspend fun usedGenreSlugs(genres: List<Genre>, mode: ContentMode): List<String> {
+        val first = catalogPage(1, mode)
+        if (first.meta.totalPages > catalogScanPages) return probeGenreSlugs(genres, mode)
 
         val slugs = mutableSetOf<String>()
         first.data.forEach { story -> slugs += story.genreSlugs() }
         for (page in 2..first.meta.totalPages) {
-            catalogPage(page).data.forEach { story -> slugs += story.genreSlugs() }
+            catalogPage(page, mode).data.forEach { story -> slugs += story.genreSlugs() }
         }
-        return slugs
+        return slugs.toList()
     }
 
-    private suspend fun catalogPage(page: Int): StoryListResponse = client.get(storyListUrl(page, "", LATEST_SORT, perPage = maxPageSize), Fetch.XHR).parseAs()
+    private suspend fun catalogPage(page: Int, mode: ContentMode): StoryListResponse = client.get(
+        storyListUrl(page, "", LATEST_SORT, perPage = maxPageSize, rating = mode.rating),
+        Fetch.XHR,
+    ).parseAs()
 
     /** Paging through a large catalog costs far more requests than asking about each genre once. */
-    private suspend fun probeGenreSlugs(genres: List<Genre>): Set<String> = coroutineScope {
-        genres.map { genre -> async { if (genreHasStories(genre.slug)) genre.slug else null } }
+    private suspend fun probeGenreSlugs(genres: List<Genre>, mode: ContentMode): List<String> = coroutineScope {
+        genres.map { genre -> async { if (genreHasStories(genre.slug, mode)) genre.slug else null } }
             .awaitAll()
             .filterNotNull()
-            .toSet()
     }
 
-    private suspend fun genreHasStories(slug: String): Boolean = client.get(storyListUrl(1, "", LATEST_SORT, listOf(slug), perPage = 1), Fetch.XHR)
-        .parseAs<StoryListResponse>()
+    private suspend fun genreHasStories(slug: String, mode: ContentMode): Boolean = client.get(
+        storyListUrl(1, "", LATEST_SORT, listOf(slug), perPage = 1, rating = mode.rating),
+        Fetch.XHR,
+    ).parseAs<StoryListResponse>()
         .data.isNotEmpty()
 
     override fun getFilterList(data: JsonElement?): FilterList {
-        val genres = data?.parseAs<List<Genre>>()
+        val filterData = data?.parseAs<FilterData>()
 
         return FilterList(
             buildList {
                 add(SortFilter())
-                if (!genres.isNullOrEmpty()) add(GenreFilter(genres))
+                if (filterData != null) {
+                    val used = when (contentMode) {
+                        ContentMode.BOTH -> filterData.safe + filterData.adult
+                        ContentMode.MANGA -> filterData.safe
+                        ContentMode.HENTAI -> filterData.adult
+                    }.toSet()
+                    val genres = filterData.genres.filter { it.slug in used }
+                    if (genres.isNotEmpty()) add(GenreFilter(genres))
+                }
             },
         )
     }
