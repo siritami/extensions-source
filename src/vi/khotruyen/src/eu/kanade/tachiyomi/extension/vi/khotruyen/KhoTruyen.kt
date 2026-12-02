@@ -28,7 +28,7 @@ import okhttp3.Response
 @Source
 abstract class KhoTruyen : KeiSource() {
 
-    private val contentRating get() = if (name.contains("Hentai")) ContentRating.NSFW else ContentRating.SAFE
+    val contentWarning get() = if (name.contains("Hentai")) ContentRating.NSFW else ContentRating.SAFE
 
     protected open val apiUrl: String
         get() = "https://api." + baseUrl.toHttpUrl().host
@@ -66,7 +66,7 @@ abstract class KhoTruyen : KeiSource() {
         perPage: Int = 20,
     ): HttpUrl = "$apiUrl/api/stories".toHttpUrl().newBuilder().apply {
         addQueryParameter("filter", "manga")
-        addQueryParameter("rating", contentRating.apiValue)
+        addQueryParameter("rating", contentWarning.apiValue)
         addQueryParameter("sort", sort)
         addQueryParameter("page", page.toString())
         addQueryParameter("perPage", perPage.toString())
@@ -92,7 +92,7 @@ abstract class KhoTruyen : KeiSource() {
         val slug = url.pathSegments.getOrNull(1)?.takeIf { it.isNotEmpty() } ?: return null
         val story = fetchStory(slug)
         if (!story.isImageStory()) return null
-        if (story.isAdult != (contentRating == ContentRating.NSFW)) return null
+        if (story.isAdult != (contentWarning == ContentRating.NSFW)) return null
 
         return story.toSManga(apiUrl).apply { initialized = true }
     }

@@ -1428,16 +1428,32 @@ private suspend fun retryLoginCheck() {
 ```
 
 Call `retryLoginCheck()` inside failure paths that auth would fix — a 401/403
-story detail, a locked chapter — then retry the request once:
+story detail, a locked chapter — then **retry the request once if a token
+appeared**. Re-checking without retrying still surfaces the error on the first
+attempt; the user has to tap again to benefit, which reads as broken:
 
 ```kotlin
+// Non-2xx responses — always retry once after the re-check:
 var response = client.get(url, Fetch.XHR, ensureSuccess = false)
 if (!response.isSuccessful && cachedAuthToken == null) {
     response.close()
     retryLoginCheck()
     response = client.get(url, Fetch.XHR, ensureSuccess = false)
 }
+
+// In-payload gating (200 with locked content) — retry only when login state changed:
+var detail = client.get(url, Fetch.XHR).parseAs<ChapterDetailResponse>().data
+if (detail.contentLocked && cachedAuthToken == null) {
+    retryLoginCheck()
+    if (cachedAuthToken != null) {
+        detail = client.get(url, Fetch.XHR).parseAs<ChapterDetailResponse>().data
+    }
+}
 ```
+
+Gate the retry on `cachedAuthToken == null` (not just on the failure) so
+already-authenticated users don't pay a WebView respawn for content that is
+genuinely locked for their account.
 
 When the site signals login through **cookies** instead of localStorage, the
 cheaper variant from `TheBlank` applies: hash the cookie jar
