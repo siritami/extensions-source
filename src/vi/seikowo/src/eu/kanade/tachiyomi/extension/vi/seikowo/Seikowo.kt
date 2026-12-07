@@ -283,11 +283,23 @@ abstract class Seikowo : KeiSource() {
                 .build()
             thumbnailUrl = metadata.coverImage
             status = parseStatus(metadata.status)
-            genre = metadata.tags?.joinToString()?.let(::decodeHtmlEntities)
+            genre = metadata.tags
+                ?.filterNot(::isInternalLabel)
+                ?.joinToString()
+                ?.let(::decodeHtmlEntities)
             memo = buildJsonObject { put("postId", JsonPrimitive(postId)) }
         }
 
+        // Older metadata lacks series_id; series id matches the blog post id,
+        // also present as the ID_<id> label.
         val seriesId = metadata.seriesId
+            ?: entry.category.orEmpty()
+                .mapNotNull { it.term }
+                .firstNotNullOfOrNull { term ->
+                    term.removePrefix("ID_").takeIf { it != term && it.isNotBlank() }
+                }
+            ?: postId
+
         val sourcePath = manga.url.toHttpUrlOrNull()?.encodedPath ?: manga.url.substringBefore('?')
 
         val updatedChapters = metadata.chapters
