@@ -24,6 +24,7 @@ import keiyoushi.utils.textOrNull
 import keiyoushi.utils.toJsonElement
 import keiyoushi.utils.tryParseDate
 import kotlinx.serialization.Serializable
+import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonElement
 import okhttp3.HttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrl
@@ -34,6 +35,7 @@ import org.jsoup.nodes.Element
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 import java.util.Locale
+import kotlin.time.Duration.Companion.milliseconds
 import kotlin.time.Duration.Companion.seconds
 
 @Source
@@ -151,8 +153,7 @@ abstract class DuaLeoTruyen : KeiSource() {
     }
 
     private suspend fun capturePages(chapterUrl: String): List<String> {
-        val bridgeName = randomName()
-        val errorBridgeName = randomName()
+        val resultName = randomName()
         val siteHost = baseUrl.toHttpUrl().host
         val siteOrigin = chapterUrl.toHttpUrl().run { "$scheme://$host" }
         return runWebView<String>(timeout = 60.seconds) {
@@ -170,30 +171,21 @@ abstract class DuaLeoTruyen : KeiSource() {
                 if (allowed) null else emptyResponse
             }
 
-            webMessageBridge(bridgeName, setOf(siteOrigin)) { payload ->
-                Log.d(TAG, "capture payload: ${payload.take(200)}")
-                resolve(payload)
-            }
-            webMessageBridge(errorBridgeName, setOf(siteOrigin)) { message ->
-                Log.e(TAG, "capture failed: $message")
-                reject(Exception(message))
-            }
-
             // Runs before page scripts: hides webdriver and upgrades http image URLs.
-            // It never reports, so a failure here cannot break the capture bridge.
             injectAtDocumentStart(asset("dualeo_hook.js"), setOf(siteOrigin))
 
-            // The bridge is created in the same evaluation as the walker, so it cannot
-            // depend on document-start injection having run (that path has a fallback
-            // that races onPageFinished on older WebViews).
+            // The walker writes its outcome to a global instead of posting through a
+            // bridge: web message objects are not reliably available in this WebView.
             val captureScript = """
                 (function () {
-                    const pass = (payload) => window.$bridgeName.postMessage(payload);
-                    const reject = (message) => window.$errorBridgeName.postMessage(message);
+                    const done = (value) => { window.$resultName = JSON.stringify(value); };
                     try {
-                        (${asset("dualeo_pages.js")})(pass, reject);
+                        (${asset("dualeo_pages.js")})(
+                            (payload) => done({ ok: true, payload: payload }),
+                            (message) => done({ ok: false, error: String(message) }),
+                        );
                     } catch (error) {
-                        reject((error && error.message) || String(error));
+                        done({ ok: false, error: (error && error.message) || String(error) });
                     }
                 })();
             """.trimIndent()
@@ -228,10 +220,26 @@ abstract class DuaLeoTruyen : KeiSource() {
                 Log.d(TAG, "timer start")
                 evaluateJs(startScript)
             }, CAPTURE_START_DELAY_MS)
+
+            poll(interval = 500.milliseconds) {
+                // evaluateJavascript hands back a JSON-encoded value, so the stored JSON
+                // string arrives quoted and escaped; decode it before parsing.
+                evaluateJs("window.$resultName || ''") { value ->
+                    val text = value?.let { runCatching { Json.decodeFromString<String>(it) }.getOrNull() }
+                    if (text.isNullOrBlank()) return@evaluateJs
+                    Log.d(TAG, "capture result: ${text.take(200)}")
+                    resolve(text)
+                }
+            }
         }.let { payload ->
             val result = payload.parseAs<CaptureResult>()
-            Log.d(TAG, "captured ${result.pages.size} pages")
-            result.pages
+            if (!result.ok) {
+                Log.e(TAG, "capture failed: ${result.error}")
+                throw Exception(result.error ?: "capture failed")
+            }
+            val pages = result.payload?.pages.orEmpty()
+            Log.d(TAG, "captured ${pages.size} pages")
+            pages
         }
     }
 
@@ -260,7 +268,14 @@ abstract class DuaLeoTruyen : KeiSource() {
 
     @Serializable
     private class CaptureResult(
-        val pages: List<String>,
+        val ok: Boolean = false,
+        val payload: CapturePayload? = null,
+        val error: String? = null,
+    )
+
+    @Serializable
+    private class CapturePayload(
+        val pages: List<String> = emptyList(),
     )
 
     private companion object {
