@@ -199,7 +199,6 @@ abstract class DuaLeoTruyen : KeiSource() {
                 })();
             """.trimIndent()
 
-            // onPageFinished can be delayed or never fire when third-party scripts on the page hang
             val readyScript = """
                 (function () {
                     if (window.__duetStarted) return 'started';
