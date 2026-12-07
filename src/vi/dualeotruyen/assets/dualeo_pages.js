@@ -1,7 +1,4 @@
 (pass, reject) => {
-    // Nothing below knows this site by name: the reader container, the page slots,
-    // the properties/attributes holding resolved URLs and the banner exclusion are
-    // all derived from the live DOM. Only generic timing knobs are configurable.
     const TIMING = {
         pollMs: 100,
         slotTimeoutMs: 5000,
@@ -16,9 +13,6 @@
     const isHttp = (value) => typeof value === "string" && /^https?:\/\//i.test(value);
     const classTokens = (element) => (element.className || "").toString().split(/\s+/).filter(Boolean);
 
-    // Signature groups slots that share a tag and the same class set. A reader renders
-    // many identical page slots, while static banners appear once, so singleton
-    // signatures are not pages.
     const signatureOf = (element) => element.tagName + "|" + classTokens(element).sort().join(" ");
 
     const isVisible = (element) => {
@@ -43,8 +37,6 @@
         return best;
     };
 
-    // The reader stores the resolved URL either on an expando property (canvas) or in
-    // an attribute (image). Discover it by value instead of by name.
     const resolvedUrl = (element) => {
         let fallback = null;
         for (const name of Object.getOwnPropertyNames(element)) {
@@ -98,7 +90,6 @@
         const slots = pageSlots(container);
         if (!slots.length) throw new Error("reader has no page slots");
 
-        // Page URLs resolve lazily, so scroll every slot into view and wait for it.
         let unresolved = 0;
         for (const element of slots) {
             if (Date.now() - startedAt > TIMING.totalTimeoutMs) break;
@@ -112,7 +103,6 @@
             await sleep(TIMING.scrollSettleMs);
         }
 
-        // Re-read the DOM after the walk: decoys may be removed and slots reordered.
         const finalContainer = findContainer() || container;
         const pages = [];
         let misses = 0;

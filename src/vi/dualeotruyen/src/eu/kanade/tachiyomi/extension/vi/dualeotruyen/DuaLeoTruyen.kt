@@ -1,8 +1,5 @@
 package eu.kanade.tachiyomi.extension.vi.dualeotruyen
 
-import android.os.Handler
-import android.os.Looper
-import android.util.Log
 import android.webkit.WebResourceResponse
 import eu.kanade.tachiyomi.source.model.FilterList
 import keiyoushi.annotation.Source
@@ -171,12 +168,8 @@ abstract class DuaLeoTruyen : KeiSource() {
                 if (allowed) null else emptyResponse
             }
 
-            // Runs before page scripts: hides webdriver and upgrades http image URLs.
             injectAtDocumentStart(asset("dualeo_hook.js"), setOf(siteOrigin))
 
-            // The walker writes its outcome to a global instead of posting through a
-            // bridge: web message objects are not reliably available in this WebView.
-            // The walker hands back a JSON string, so parse it before nesting it.
             val captureScript = """
                 (function () {
                     const done = (value) => { window.$resultName = JSON.stringify(value); };
@@ -198,9 +191,6 @@ abstract class DuaLeoTruyen : KeiSource() {
                 })();
             """.trimIndent()
 
-            // onPageFinished can be delayed or never fire when third-party scripts on the
-            // page hang, so the walker is also started on a timer and guarded against
-            // running twice.
             val startScript = """
                 (function () {
                     if (window.__duetStarted) return;
@@ -209,45 +199,43 @@ abstract class DuaLeoTruyen : KeiSource() {
                 })();
             """.trimIndent()
 
-            onPageStarted { url ->
-                Log.d(TAG, "page started: $url")
-            }
-            onPageFinished { url ->
-                Log.d(TAG, "page finished: $url")
-                evaluateJs(startScript)
-            }
-            onReceivedError { request, error ->
-                Log.e(TAG, "request error ${request.url}: ${error.description}")
-            }
+            // onPageFinished can be delayed or never fire when third-party scripts on the page hang
+            val readyScript = """
+                (function () {
+                    if (window.__duetStarted) return 'started';
+                    if (document.readyState === 'loading') return '';
+                    let best = 0;
+                    document.querySelectorAll('img, canvas').forEach((element) => {
+                        const parent = element.parentElement;
+                        if (!parent || parent === document.body || parent === document.documentElement) return;
+                        const count = parent.querySelectorAll('img, canvas').length;
+                        if (count > best) best = count;
+                    });
+                    return best >= 2 ? 'ready' : '';
+                })();
+            """.trimIndent()
+
+            onPageFinished { evaluateJs(startScript) }
 
             loadUrl(chapterUrl)
 
-            // Fallback start in case onPageFinished never fires. The WebView is never
-            // attached to a window, so View.post* runnables don't run; use a Handler.
-            Handler(Looper.getMainLooper()).postDelayed({
-                Log.d(TAG, "timer start")
-                evaluateJs(startScript)
-            }, CAPTURE_START_DELAY_MS)
+            poll(interval = 300.milliseconds) {
+                evaluateJs(readyScript) { value ->
+                    if (value.contains("ready")) evaluateJs(startScript)
+                }
+            }
 
             poll(interval = 500.milliseconds) {
-                // evaluateJavascript hands back a JSON-encoded value, so the stored JSON
-                // string arrives quoted and escaped; decode it before parsing.
                 evaluateJs("window.$resultName || ''") { value ->
                     val text = runCatching { Json.decodeFromString<String>(value) }.getOrNull()
                     if (text.isNullOrBlank()) return@evaluateJs
-                    Log.d(TAG, "capture result: ${text.take(200)}")
                     resolve(text)
                 }
             }
         }.let { payload ->
             val result = payload.parseAs<CaptureResult>()
-            if (!result.ok) {
-                Log.e(TAG, "capture failed: ${result.error}")
-                throw Exception(result.error ?: "capture failed")
-            }
-            val pages = result.payload?.pages.orEmpty()
-            Log.d(TAG, "captured ${pages.size} pages")
-            pages
+            if (!result.ok) throw Exception(result.error ?: "capture failed")
+            result.payload?.pages.orEmpty()
         }
     }
 
@@ -287,8 +275,6 @@ abstract class DuaLeoTruyen : KeiSource() {
     )
 
     private companion object {
-        const val TAG = "DuaLeoTruyen"
-        const val CAPTURE_START_DELAY_MS = 8000L
         val IMAGE_EXTENSIONS = listOf(".webp", ".jpg", ".jpeg", ".png", ".gif", ".avif")
     }
 }
