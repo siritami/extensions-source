@@ -64,20 +64,22 @@ abstract class DuaLeoTruyen : KeiSource() {
         return MangasPage(mangas, hasNextPage)
     }
 
-    private fun mangaFromElement(element: Element): SManga = SManga.create().apply {
+    private fun mangaFromElement(element: Element): SManga {
         val linkElement = element.selectFirst("a[href*=/truyen-tranh/]")!!
-        setUrlWithoutDomain(linkElement.absUrl("href"))
-        title = linkElement.selectFirst(".name")!!.text()
-        thumbnailUrl = linkElement.selectFirst(".img img")?.absUrl("data-src")
+        return SManga(
+            url = "",
+            title = linkElement.selectFirst(".name")!!.text(),
+        ).apply {
+            setUrlWithoutDomain(linkElement.absUrl("href"))
+            thumbnailUrl = linkElement.selectFirst(".img img")?.absUrl("data-src")
+        }
     }
 
     override suspend fun getMangaByUrl(url: HttpUrl): SManga? {
         if (url.host != baseUrl.toHttpUrl().host || url.pathSegments.firstOrNull() != "truyen-tranh") return null
 
         val slug = url.pathSegments.getOrNull(1) ?: return null
-        val manga = SManga.create().apply {
-            setUrlWithoutDomain("/truyen-tranh/$slug")
-        }
+        val manga = SManga(url = "/truyen-tranh/$slug", title = "")
         return getMangaUpdate(manga, emptyList(), fetchDetails = true, fetchChapters = false).manga()
     }
 
@@ -94,9 +96,10 @@ abstract class DuaLeoTruyen : KeiSource() {
         )
     }
 
-    private fun mangaDetailsParse(document: Document, manga: SManga): SManga = SManga.create().apply {
-        url = manga.url
-        title = document.selectFirst(".box_info_right h1")!!.text()
+    private fun mangaDetailsParse(document: Document, manga: SManga): SManga = SManga(
+        url = manga.url,
+        title = document.selectFirst(".box_info_right h1")!!.text(),
+    ).apply {
         genre = document.select(".list-tag-story a")
             .joinToString { it.text() }
             .ifEmpty { null }
@@ -127,11 +130,13 @@ abstract class DuaLeoTruyen : KeiSource() {
     private fun chapterListParse(document: Document): List<SChapter> = document
         .select(".chapter-item")
         .map { element ->
-            SChapter.create().apply {
-                val linkElement = element.selectFirst(".chap_name a")!!
+            val linkElement = element.selectFirst(".chap_name a")!!
+            SChapter(
+                url = "",
+                name = linkElement.text(),
+                dateUpload = parseDate(element.selectFirst(".chap_update")?.text()),
+            ).apply {
                 setUrlWithoutDomain(linkElement.absUrl("href"))
-                name = linkElement.text()
-                dateUpload = parseDate(element.selectFirst(".chap_update")?.text())
             }
         }
 
