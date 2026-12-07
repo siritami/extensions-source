@@ -20,8 +20,6 @@ import keiyoushi.utils.runWebView
 import keiyoushi.utils.textOrNull
 import keiyoushi.utils.toJsonElement
 import keiyoushi.utils.tryParseDate
-import kotlinx.coroutines.sync.Mutex
-import kotlinx.coroutines.sync.withLock
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.JsonElement
 import okhttp3.HttpUrl
@@ -140,26 +138,7 @@ abstract class DuaLeoTruyen : KeiSource() {
     private fun parseDate(dateStr: String?): Long = dateFormat.tryParseDate(dateStr, dateZone)
 
     override suspend fun getPageList(chapter: SChapter): List<Page> {
-        val url = getChapterUrl(chapter)
-        val capture = synchronized(pageCaptures) {
-            pageCaptures[url]
-        }
-        if (capture != null) {
-            return capture.mapIndexed { index, imageUrl -> Page(index, imageUrl = imageUrl) }
-        }
-
-        val pages = captureMutex.withLock {
-            synchronized(pageCaptures) {
-                pageCaptures[url]
-            } ?: capturePages(url).also { captured ->
-                synchronized(pageCaptures) {
-                    if (pageCaptures.size >= 10) {
-                        pageCaptures.remove(pageCaptures.entries.first().key)
-                    }
-                    pageCaptures[url] = captured
-                }
-            }
-        }
+        val pages = capturePages(getChapterUrl(chapter))
         return pages.mapIndexed { index, imageUrl -> Page(index, imageUrl = imageUrl) }
     }
 
@@ -170,7 +149,7 @@ abstract class DuaLeoTruyen : KeiSource() {
         val rejectName = randomName()
         val siteHost = baseUrl.toHttpUrl().host
         val siteOrigin = chapterUrl.toHttpUrl().run { "$scheme://$host" }
-        return runWebView<String>(timeout = 60.seconds) {
+        return runWebView<String>(timeout = 120.seconds) {
             val emptyResponse = WebResourceResponse("text/plain", "utf-8", "".byteInputStream())
             interceptRequest { request ->
                 val requestUrl = request.url?.toString()?.toHttpUrlOrNull()
@@ -230,9 +209,6 @@ abstract class DuaLeoTruyen : KeiSource() {
 
     private val dateFormat = DateTimeFormatter.ofPattern("dd/MM/yyyy", Locale.ROOT)
     private val dateZone = ZoneId.of("Asia/Ho_Chi_Minh")
-
-    private val pageCaptures = LinkedHashMap<String, List<String>>(11, 0.75f, true)
-    private val captureMutex = Mutex()
 
     @Serializable
     private class CaptureResult(
