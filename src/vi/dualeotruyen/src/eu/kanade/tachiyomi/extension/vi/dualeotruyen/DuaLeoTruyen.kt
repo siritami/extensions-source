@@ -225,7 +225,7 @@ abstract class DuaLeoTruyen : KeiSource() {
                 // evaluateJavascript hands back a JSON-encoded value, so the stored JSON
                 // string arrives quoted and escaped; decode it before parsing.
                 evaluateJs("window.$resultName || ''") { value ->
-                    val text = value?.let { runCatching { Json.decodeFromString<String>(it) }.getOrNull() }
+                    val text = runCatching { Json.decodeFromString<String>(value) }.getOrNull()
                     if (text.isNullOrBlank()) return@evaluateJs
                     Log.d(TAG, "capture result: ${text.take(200)}")
                     resolve(text)
