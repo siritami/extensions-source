@@ -99,6 +99,7 @@
         if (!slots.length) throw new Error("reader has no page slots");
 
         // Page URLs resolve lazily, so scroll every slot into view and wait for it.
+        let unresolved = 0;
         for (const element of slots) {
             if (Date.now() - startedAt > TIMING.totalTimeoutMs) break;
             if (resolvedUrl(element)) continue;
@@ -107,6 +108,7 @@
             while (!resolvedUrl(element) && Date.now() - waitedAt < TIMING.slotTimeoutMs) {
                 await sleep(TIMING.pollMs);
             }
+            if (!resolvedUrl(element)) unresolved++;
             await sleep(TIMING.scrollSettleMs);
         }
 
@@ -122,11 +124,19 @@
                 misses++;
             }
         }
-        if (!pages.length) throw new Error("no pages resolved");
+        if (!pages.length) {
+            throw new Error(
+                "no pages resolved (slots=" + slots.length +
+                ", unresolved=" + unresolved +
+                ", misses=" + misses +
+                ", elapsed=" + (Date.now() - startedAt) + "ms)",
+            );
+        }
         pass(JSON.stringify({
             pages,
             slots: finalContainer.querySelectorAll(SLOT_SELECTOR).length,
             misses,
+            unresolved,
         }));
     };
 

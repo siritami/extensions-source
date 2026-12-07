@@ -1,5 +1,8 @@
 package eu.kanade.tachiyomi.extension.vi.dualeotruyen
 
+import android.os.Handler
+import android.os.Looper
+import android.util.Log
 import android.webkit.WebResourceResponse
 import eu.kanade.tachiyomi.source.model.FilterList
 import keiyoushi.annotation.Source
@@ -168,9 +171,11 @@ abstract class DuaLeoTruyen : KeiSource() {
             }
 
             webMessageBridge(bridgeName, setOf(siteOrigin)) { payload ->
+                Log.d(TAG, "capture payload: ${payload.take(200)}")
                 resolve(payload)
             }
             webMessageBridge(errorBridgeName, setOf(siteOrigin)) { message ->
+                Log.e(TAG, "capture failed: $message")
                 reject(Exception(message))
             }
 
@@ -192,11 +197,40 @@ abstract class DuaLeoTruyen : KeiSource() {
                     }
                 })();
             """.trimIndent()
-            onPageFinished { evaluateJs(captureScript) }
+
+            // onPageFinished can be delayed or never fire when third-party scripts on the
+            // page hang, so the walker is also started on a timer and guarded against
+            // running twice.
+            val startScript = """
+                (function () {
+                    if (window.__duetStarted) return;
+                    window.__duetStarted = true;
+                    $captureScript
+                })();
+            """.trimIndent()
+
+            onPageStarted { url ->
+                Log.d(TAG, "page started: $url")
+            }
+            onPageFinished { url ->
+                Log.d(TAG, "page finished: $url")
+                evaluateJs(startScript)
+            }
+            onReceivedError { request, error ->
+                Log.e(TAG, "request error ${request.url}: ${error.description}")
+            }
 
             loadUrl(chapterUrl)
+
+            // Fallback start in case onPageFinished never fires. The WebView is never
+            // attached to a window, so View.post* runnables don't run; use a Handler.
+            Handler(Looper.getMainLooper()).postDelayed({
+                Log.d(TAG, "timer start")
+                evaluateJs(startScript)
+            }, CAPTURE_START_DELAY_MS)
         }.let { payload ->
             val result = payload.parseAs<CaptureResult>()
+            Log.d(TAG, "captured ${result.pages.size} pages")
             result.pages
         }
     }
@@ -230,6 +264,8 @@ abstract class DuaLeoTruyen : KeiSource() {
     )
 
     private companion object {
+        const val TAG = "DuaLeoTruyen"
+        const val CAPTURE_START_DELAY_MS = 8000L
         val IMAGE_EXTENSIONS = listOf(".webp", ".jpg", ".jpeg", ".png", ".gif", ".avif")
     }
 }
