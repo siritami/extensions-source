@@ -4,9 +4,9 @@
     // all derived from the live DOM. Only generic timing knobs are configurable.
     const TIMING = {
         pollMs: 100,
-        slotTimeoutMs: 8000,
+        slotTimeoutMs: 5000,
         scrollSettleMs: 120,
-        totalTimeoutMs: 90000,
+        totalTimeoutMs: 45000,
     };
 
     const SLOT_SELECTOR = "img, canvas";

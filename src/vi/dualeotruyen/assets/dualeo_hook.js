@@ -1,3 +1,5 @@
+// Bridge is installed by the extension before this hook runs; nothing here may
+// abort early, so every patch is wrapped individually.
 try {
     Object.defineProperty(Navigator.prototype, "webdriver", { get: () => false });
     Object.defineProperty(navigator, "webdriver", { get: () => false });
@@ -8,19 +10,26 @@ try {
 const upgrade = (value) =>
     typeof value === "string" && value.startsWith("http://") ? "https://" + value.slice(7) : value;
 
-const srcDescriptor = Object.getOwnPropertyDescriptor(HTMLImageElement.prototype, "src");
-Object.defineProperty(HTMLImageElement.prototype, "src", {
-    get: srcDescriptor.get,
-    set(value) {
-        srcDescriptor.set.call(this, upgrade(value));
-    },
-});
+// Each patch is isolated: a failure here must never abort the rest of the hook.
+try {
+    const srcDescriptor = Object.getOwnPropertyDescriptor(HTMLImageElement.prototype, "src");
+    if (srcDescriptor && srcDescriptor.set) {
+        Object.defineProperty(HTMLImageElement.prototype, "src", {
+            configurable: true,
+            enumerable: srcDescriptor.enumerable,
+            get: srcDescriptor.get,
+            set(value) {
+                srcDescriptor.set.call(this, upgrade(value));
+            },
+        });
+    }
+} catch (e) {}
 
-const setAttribute = Element.prototype.setAttribute;
-Element.prototype.setAttribute = function (name, value) {
-    if (name === "src" || name === "srcset") value = upgrade(value);
-    return setAttribute.apply(this, arguments);
-};
+try {
+    const setAttribute = Element.prototype.setAttribute;
+    Element.prototype.setAttribute = function (name, value) {
+        if (name === "src" || name === "srcset") value = upgrade(value);
+        return setAttribute.apply(this, arguments);
+    };
+} catch (e) {}
 
-window.__DUET_PASS__ = (payload) => window.__DUET_BRIDGE__.postMessage(payload);
-window.__DUET_REJECT__ = (message) => window.__DUET_ERROR_BRIDGE__.postMessage(message);

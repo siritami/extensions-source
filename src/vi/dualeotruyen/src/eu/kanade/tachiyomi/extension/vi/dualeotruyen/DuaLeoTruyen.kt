@@ -154,13 +154,14 @@ abstract class DuaLeoTruyen : KeiSource() {
         val rejectName = randomName()
         val siteHost = baseUrl.toHttpUrl().host
         val siteOrigin = chapterUrl.toHttpUrl().run { "$scheme://$host" }
-        return runWebView<String>(timeout = 120.seconds) {
+        return runWebView<String>(timeout = 60.seconds) {
             val emptyResponse = WebResourceResponse("text/plain", "utf-8", "".byteInputStream())
             interceptRequest { request ->
                 val requestUrl = request.url?.toString()?.toHttpUrlOrNull()
                     ?: return@interceptRequest emptyResponse
                 val host = requestUrl.host
-                val isImage = request.requestHeaders["Accept"]?.startsWith("image/") == true
+                val isImage = request.requestHeaders["Accept"]?.startsWith("image/") == true ||
+                    IMAGE_EXTENSIONS.any { requestUrl.encodedPath.endsWith(it, ignoreCase = true) }
                 val allowed = host == siteHost ||
                     host.endsWith(".$siteHost") ||
                     host.endsWith(".challenges.cloudflare.com") ||
@@ -175,12 +176,14 @@ abstract class DuaLeoTruyen : KeiSource() {
                 reject(Exception(message))
             }
 
-            val hookScript = asset("dualeo_hook.js")
-                .replace("__DUET_PASS__", passName)
-                .replace("__DUET_REJECT__", rejectName)
-                .replace("__DUET_BRIDGE__", bridgeName)
-                .replace("__DUET_ERROR_BRIDGE__", errorBridgeName)
-            injectAtDocumentStart(hookScript, setOf(siteOrigin))
+            // The bridge is wired here, not in the hook, so a failing DOM patch can
+            // never leave the walker without a way to report back.
+            val bridgeScript = """
+                window.$passName = (payload) => window.$bridgeName.postMessage(payload);
+                window.$rejectName = (message) => window.$errorBridgeName.postMessage(message);
+            """.trimIndent()
+            injectAtDocumentStart(bridgeScript, setOf(siteOrigin))
+            injectAtDocumentStart(asset("dualeo_hook.js"), setOf(siteOrigin))
 
             val captureScript = "((${asset("dualeo_pages.js")})(window.$passName, window.$rejectName));"
             onPageFinished { evaluateJs(captureScript) }
@@ -219,4 +222,8 @@ abstract class DuaLeoTruyen : KeiSource() {
     private class CaptureResult(
         val pages: List<String>,
     )
+
+    private companion object {
+        val IMAGE_EXTENSIONS = listOf(".webp", ".jpg", ".jpeg", ".png", ".gif", ".avif")
+    }
 }
