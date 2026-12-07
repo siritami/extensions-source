@@ -156,10 +156,10 @@ class CatalogueEntry(
     val statusTerm: String?,
     val genres: Set<String>,
 ) {
-    fun toSManga(): SManga = SManga.create().apply {
-        url = this@CatalogueEntry.url
-        title = this@CatalogueEntry.title
-        thumbnailUrl = this@CatalogueEntry.thumbnailUrl
-        memo = buildJsonObject { put("postId", JsonPrimitive(postId)) }
-    }
+    fun toSManga(): SManga = SManga(
+        url = url,
+        title = title,
+        thumbnailUrl = thumbnailUrl,
+        memo = buildJsonObject { put("postId", JsonPrimitive(postId)) },
+    )
 }
