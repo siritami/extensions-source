@@ -150,8 +150,6 @@ abstract class DuaLeoTruyen : KeiSource() {
     private suspend fun capturePages(chapterUrl: String): List<String> {
         val bridgeName = randomName()
         val errorBridgeName = randomName()
-        val passName = randomName()
-        val rejectName = randomName()
         val siteHost = baseUrl.toHttpUrl().host
         val siteOrigin = chapterUrl.toHttpUrl().run { "$scheme://$host" }
         return runWebView<String>(timeout = 60.seconds) {
@@ -176,16 +174,24 @@ abstract class DuaLeoTruyen : KeiSource() {
                 reject(Exception(message))
             }
 
-            // The bridge is wired here, not in the hook, so a failing DOM patch can
-            // never leave the walker without a way to report back.
-            val bridgeScript = """
-                window.$passName = (payload) => window.$bridgeName.postMessage(payload);
-                window.$rejectName = (message) => window.$errorBridgeName.postMessage(message);
-            """.trimIndent()
-            injectAtDocumentStart(bridgeScript, setOf(siteOrigin))
+            // Runs before page scripts: hides webdriver and upgrades http image URLs.
+            // It never reports, so a failure here cannot break the capture bridge.
             injectAtDocumentStart(asset("dualeo_hook.js"), setOf(siteOrigin))
 
-            val captureScript = "((${asset("dualeo_pages.js")})(window.$passName, window.$rejectName));"
+            // The bridge is created in the same evaluation as the walker, so it cannot
+            // depend on document-start injection having run (that path has a fallback
+            // that races onPageFinished on older WebViews).
+            val captureScript = """
+                (function () {
+                    const pass = (payload) => window.$bridgeName.postMessage(payload);
+                    const reject = (message) => window.$errorBridgeName.postMessage(message);
+                    try {
+                        (${asset("dualeo_pages.js")})(pass, reject);
+                    } catch (error) {
+                        reject((error && error.message) || String(error));
+                    }
+                })();
+            """.trimIndent()
             onPageFinished { evaluateJs(captureScript) }
 
             loadUrl(chapterUrl)
