@@ -77,6 +77,7 @@ class SeriesMetadataDto(
     val description: String? = null,
     val coverImage: String? = null,
     val tags: List<String>? = null,
+    val alternativeTitles: List<String>? = null,
     val chapters: List<SeriesChapterDto>? = null,
 )
 

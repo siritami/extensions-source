@@ -12,6 +12,7 @@ import keiyoushi.source.model.Page
 import keiyoushi.source.model.SChapter
 import keiyoushi.source.model.SManga
 import keiyoushi.source.model.SMangaUpdate
+import keiyoushi.utils.MarkdownDescription
 import keiyoushi.utils.asJsoup
 import keiyoushi.utils.firstInstanceOrNull
 import keiyoushi.utils.get
@@ -273,7 +274,13 @@ abstract class Seikowo : KeiSource() {
             title = decodeHtmlEntities(metadata.title)
             author = metadata.author?.let(::decodeHtmlEntities)
             artist = metadata.artist?.let(::decodeHtmlEntities)
-            description = metadata.description?.let(::decodeHtmlEntities)
+            description = MarkdownDescription.Builder()
+                .description(metadata.description?.let(::decodeHtmlEntities))
+                .altTitles(
+                    metadata.alternativeTitles.orEmpty().map(::decodeHtmlEntities),
+                    label = "Tên khác",
+                )
+                .build()
             thumbnailUrl = metadata.coverImage
             status = parseStatus(metadata.status)
             genre = metadata.tags?.joinToString()?.let(::decodeHtmlEntities)
@@ -303,7 +310,10 @@ abstract class Seikowo : KeiSource() {
             .sortedByDescending { it.number }
             .map { item ->
                 val chapterNumberText = formatChapterNumber(item.number)
-                val chapterTitle = item.title?.let(::decodeHtmlEntities)
+                val chapterTitle = item.title
+                    ?.let(::decodeHtmlEntities)
+                    ?.trim()
+                    ?.takeUnless { autoChapterTitleRegex.matches(it) }
                 SChapter.create().apply {
                     name = if (chapterTitle.isNullOrBlank()) {
                         "Chương $chapterNumberText"
@@ -532,6 +542,11 @@ abstract class Seikowo : KeiSource() {
 
     private val postIdFallbackRegex = Regex(
         """'postId':\s*'(\d+)'""",
+        RegexOption.IGNORE_CASE,
+    )
+
+    private val autoChapterTitleRegex = Regex(
+        """^(?:chương|chap|chapter)\s+\d+(?:\.\d+)?\.?$""",
         RegexOption.IGNORE_CASE,
     )
 
