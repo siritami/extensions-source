@@ -176,12 +176,20 @@ abstract class DuaLeoTruyen : KeiSource() {
 
             // The walker writes its outcome to a global instead of posting through a
             // bridge: web message objects are not reliably available in this WebView.
+            // The walker hands back a JSON string, so parse it before nesting it.
             val captureScript = """
                 (function () {
                     const done = (value) => { window.$resultName = JSON.stringify(value); };
+                    const parse = (payload) => {
+                        try {
+                            return JSON.parse(payload);
+                        } catch (error) {
+                            return { pages: [] };
+                        }
+                    };
                     try {
                         (${asset("dualeo_pages.js")})(
-                            (payload) => done({ ok: true, payload: payload }),
+                            (payload) => done({ ok: true, payload: parse(payload) }),
                             (message) => done({ ok: false, error: String(message) }),
                         );
                     } catch (error) {
