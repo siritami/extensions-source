@@ -13,14 +13,16 @@ internal class TurnstilePayload(
 
 @Serializable
 internal class TokenResponse(
-    val is_bot: Boolean = true,
-    val action_token: String? = null,
-    val e: String? = null,
+    @SerialName("is_bot")
+    val isBot: Boolean = true,
+    @SerialName("action_token")
+    val actionToken: String?,
+    val e: String?,
 )
 
 @Serializable
 internal class EncryptedToken(
-    val at: String? = null,
+    val at: String?,
 )
 
 @Serializable
@@ -51,7 +53,7 @@ internal class LivewireUpdatePayload(
 
 @Serializable
 internal class LivewireResponse(
-    val effects: LivewireEffects? = null,
+    val effects: LivewireEffects?,
 )
 
 @Serializable
@@ -61,20 +63,20 @@ internal class LivewireEffects(
 
 @Serializable
 internal class LivewireDispatch(
-    val event: String? = null,
-    val data: LivewireDispatchData? = null,
+    val event: String?,
+    val data: LivewireDispatchData?,
 )
 
 @Serializable
 internal class LivewireDispatchData(
-    val data: String? = null,
+    val data: String?,
 )
 
 @Serializable
 internal class ImageManifest(
     val u: List<String> = emptyList(),
     val f: List<Int> = emptyList(),
-    val k: Int? = null,
-    val n: String? = null,
-    val m: Int? = null,
+    val k: Int?,
+    val n: String?,
+    val m: Int?,
 )
