@@ -76,6 +76,24 @@ jobs:
         run: |
           ./gradlew -PextensionLanguage=${{ inputs.lang }} ":src:${{ inputs.lang }}:${{ inputs.extension }}:assembleRelease"
 
+      - name: Lint extension
+        continue-on-error: true
+        run: |
+          ./gradlew -PextensionLanguage=${{ inputs.lang }} ":src:${{ inputs.lang }}:${{ inputs.extension }}:lintRelease"
+
+      - name: Write lint report
+        id: lint_report
+        if: ${{ !cancelled() }}
+        env:
+          MODULE_DIR: src/${{ inputs.lang }}/${{ inputs.extension }}
+        run: |
+          python ./.github/scripts/lint-report.py "$MODULE_DIR" lint-report.md
+          if [ -f lint-report.md ]; then
+            echo "has_report=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "has_report=false" >> "$GITHUB_OUTPUT"
+          fi
+
       - name: Upload APK to Telegram
         if: success()
         env:
@@ -118,6 +136,39 @@ jobs:
             jq -e '.ok == true' /tmp/tg.json > /dev/null
           done
 
+      - name: Upload lint report to Telegram
+        if: ${{ !cancelled() && steps.lint_report.outputs.has_report == 'true' }}
+        env:
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+          EXT_NAME: ${{ inputs.extension }}
+          EXT_LANG: ${{ inputs.lang }}
+        run: |
+          set -euo pipefail
+          echo "Uploading lint-report.md to Telegram chat $TELEGRAM_CHAT_ID"
+          attempt=0
+          max_attempts=5
+          until curl -sS --fail-with-body \
+            --connect-timeout 30 \
+            --retry 3 --retry-delay 5 --retry-connrefused \
+            -F "chat_id=${TELEGRAM_CHAT_ID}" \
+            -F "document=@lint-report.md" \
+            -F "caption=Lint report: ${EXT_NAME} (${EXT_LANG}) ${GITHUB_SHA:0:7}" \
+            "https://api.telegram.org/bot${TELEGRAM_BOT_TOKEN}/sendDocument" \
+            > /tmp/tg-lint.json 2> /tmp/tg-lint.err
+          do
+            attempt=$((attempt + 1))
+            echo "Attempt $attempt/$max_attempts failed:"
+            sed "s|${TELEGRAM_BOT_TOKEN}|***|g" /tmp/tg-lint.err /tmp/tg-lint.json
+            if [ "$attempt" -ge "$max_attempts" ]; then
+              echo "Telegram upload failed after $max_attempts attempts"
+              exit 1
+            fi
+            sleep $((attempt * 10))
+          done
+          sed "s|${TELEGRAM_BOT_TOKEN}|***|g" /tmp/tg-lint.json
+          jq -e '.ok == true' /tmp/tg-lint.json > /dev/null
+
       - name: Clean up CI files
         if: always()
-        run: rm -f signingkey.jks
+        run: rm -f signingkey.jks lint-report.md
