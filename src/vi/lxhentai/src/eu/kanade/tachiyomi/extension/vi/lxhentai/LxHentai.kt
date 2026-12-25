@@ -189,10 +189,10 @@ abstract class LxHentai : KeiSource() {
         val row = infoRow(label) ?: return null
         val container = row.selectFirst("> span:not(.font-semibold)") ?: row.selectFirst("> a") ?: return null
         val links = if (container.normalName() == "a") listOf(container) else container.select("a")
-        return links.map { it.text().trim() }
+        return links.map { it.text() }
             .filter { it.isNotEmpty() }
             .joinToString()
-            .ifEmpty { container.text().trim() }
+            .ifEmpty { container.text() }
             .takeIf { it.isNotEmpty() }
     }
 
@@ -200,28 +200,28 @@ abstract class LxHentai : KeiSource() {
         val row = infoRow("Tên khác:") ?: return emptyList()
         val cell = row.selectFirst("> span:not(.font-semibold)") ?: return emptyList()
         val fragments = cell.select("a")
-            .map { it.text().trim() }
+            .map { it.text() }
             .filter { it.isNotEmpty() }
-            .ifEmpty { listOf(cell.text().trim()).filter { it.isNotEmpty() } }
+            .ifEmpty { listOf(cell.text()).filter { it.isNotEmpty() } }
         val titles = mutableListOf<String>()
-        val current = StringBuilder()
+        var current = ""
         var depth = 0
         for (fragment in fragments) {
             if (current.isNotEmpty()) {
                 if (depth > 0) {
-                    current.append(' ')
+                    current += " "
                 } else {
-                    titles += current.toString()
-                    current.setLength(0)
+                    titles += current
+                    current = ""
                 }
             }
-            current.append(fragment)
+            current += fragment
             val opened = fragment.count { it == '[' || it == '(' }
             val closed = fragment.count { it == ']' || it == ')' }
             depth = (depth + opened - closed).coerceAtLeast(0)
         }
-        if (current.isNotEmpty()) titles += current.toString()
-        return titles.map { it.replace(whitespaceRegex, " ").trim() }.filter { it.isNotEmpty() }.distinct()
+        if (current.isNotEmpty()) titles += current
+        return titles.filter { it.isNotEmpty() }.distinct()
     }
 
     private fun Document.parseLastUpdated(): String? {
@@ -626,7 +626,7 @@ abstract class LxHentai : KeiSource() {
                 ?.parseAs<ImageManifest>()
                 ?: return imageUrls
 
-            val flags = manifest.f ?: dispatch.data?.flags.orEmpty()
+            val flags = manifest.f ?: dispatch.data.flags.orEmpty()
             val limit = manifest.k?.takeIf { it in 0..manifest.u.size } ?: manifest.u.size
             val chunk = manifest.u.take(limit)
             if ((manifest.m ?: 0) == 0) imageUrls.clear()
@@ -710,7 +710,6 @@ abstract class LxHentai : KeiSource() {
     private val jsEscapeRegex = Regex("""\\(.)""")
     private val backgroundUrlRegex = Regex("""background-image:\s*url\(['"]?([^'")]+)""", RegexOption.IGNORE_CASE)
     private val genreSlugRegex = Regex("""toggleGenre\('([^']+)'\)""")
-    private val whitespaceRegex = Regex("""\s+""")
     private val upVoteRegex = Regex(""""total_up_vote":(\d+)""")
     private val lastUpdatedFormat = DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm", Locale.ROOT)
     private val siteZone = ZoneId.of("Asia/Ho_Chi_Minh")
