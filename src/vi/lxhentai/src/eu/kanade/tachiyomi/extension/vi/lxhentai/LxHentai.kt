@@ -326,19 +326,19 @@ abstract class LxHentai : KeiSource() {
             return evalJsValue(match.groupValues[1], vars)?.trim()?.toLongOrNull()?.toString()
         }
         arrayJoinRegex.matchEntire(raw)?.let { match ->
-            val out = StringBuilder()
-            for (part in splitJsTopLevel(match.groupValues[1], ',')) {
-                out.append(evalJsValue(part, vars) ?: return null)
+            return buildString {
+                for (part in splitJsTopLevel(match.groupValues[1], ',')) {
+                    append(evalJsValue(part, vars) ?: return null)
+                }
             }
-            return out.toString()
         }
         val parts = splitJsTopLevel(raw, '+')
         if (parts.size > 1) {
-            val out = StringBuilder()
-            for (part in parts) {
-                out.append(evalJsValue(part, vars) ?: return null)
+            return buildString {
+                for (part in parts) {
+                    append(evalJsValue(part, vars) ?: return null)
+                }
             }
-            return out.toString()
         }
         val term = raw
         return doubleQuoteRegex.matchEntire(term)?.groupValues?.get(1)?.let(::jsUnescape)
@@ -349,45 +349,32 @@ abstract class LxHentai : KeiSource() {
 
     private fun splitJsTopLevel(expr: String, separator: Char): List<String> {
         val parts = mutableListOf<String>()
-        val current = StringBuilder()
+        var partStart = 0
         var quote: Char? = null
         var depth = 0
         var i = 0
         while (i < expr.length) {
             val ch = expr[i]
             if (quote != null) {
-                current.append(ch)
                 if (ch == '\\' && i + 1 < expr.length) {
-                    current.append(expr[++i])
-                } else if (ch == quote) {
-                    quote = null
+                    i += 2
+                    continue
                 }
+                if (ch == quote) quote = null
             } else {
                 when (ch) {
-                    '"', '\'' -> {
-                        quote = ch
-                        current.append(ch)
-                    }
-                    '(', '[' -> {
-                        depth++
-                        current.append(ch)
-                    }
-                    ')', ']' -> {
-                        depth--
-                        current.append(ch)
-                    }
+                    '"', '\'' -> quote = ch
+                    '(', '[' -> depth++
+                    ')', ']' -> depth--
                     separator -> if (depth == 0) {
-                        parts += current.toString()
-                        current.clear()
-                    } else {
-                        current.append(ch)
+                        parts += expr.substring(partStart, i)
+                        partStart = i + 1
                     }
-                    else -> current.append(ch)
                 }
             }
             i++
         }
-        parts += current.toString()
+        parts += expr.substring(partStart)
         return parts
     }
 
