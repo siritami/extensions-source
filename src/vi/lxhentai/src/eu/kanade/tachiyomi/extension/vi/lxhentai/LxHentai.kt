@@ -48,15 +48,9 @@ abstract class LxHentai : KeiSource() {
         rateLimit(3)
     }
 
-    // ============================== Popular ===============================
-
     override suspend fun getPopularMangaList(page: Int): MangasPage = parseMangaPage(client.get(browseMangaUrl(page, "-views"), Fetch.DOCUMENT))
 
-    // ============================== Latest ================================
-
     override suspend fun getLatestMangaList(page: Int): MangasPage = parseMangaPage(client.get(browseMangaUrl(page, "-updated_at"), Fetch.DOCUMENT))
-
-    // ============================== Search ================================
 
     override suspend fun getSearchMangaList(page: Int, query: String, filters: FilterList): MangasPage {
         val sort = filters.firstInstanceOrNull<SortFilter>()?.toUriPart() ?: "-updated_at"
@@ -128,8 +122,6 @@ abstract class LxHentai : KeiSource() {
         .ifEmpty { parseBackgroundUrl(element.attr("style")).orEmpty() }
         .ifBlank { null }
 
-    // ============================== Details ===============================
-
     override suspend fun getMangaUpdate(
         manga: SManga,
         chapters: List<SChapter>,
@@ -184,8 +176,6 @@ abstract class LxHentai : KeiSource() {
         }
     }
 
-    // ============================= Chapters ===============================
-
     private fun parseChapterList(document: Document): List<SChapter> {
         val chapterElements = document.select("ul.overflow-y-auto a[href^=/truyen/]:has(span.timeago)")
             .ifEmpty { document.select("a[href^=/truyen/]:has(span.timeago)") }
@@ -204,8 +194,6 @@ abstract class LxHentai : KeiSource() {
     }
 
     private fun parseChapterDate(timeElement: Element?): Long = Instant.parseOrNull(timeElement?.attr("datetime").orEmpty())?.toEpochMilliseconds() ?: 0L
-
-    // ============================== Pages =================================
 
     override suspend fun getPageList(chapter: SChapter): List<Page> {
         val chapterUrl = "$baseUrl${chapter.url}"
@@ -242,8 +230,6 @@ abstract class LxHentai : KeiSource() {
         throw lastError ?: Exception("Không tải được danh sách trang")
     }
 
-    /** Finds the `chapter-viewer-images` `wire:initial-data` JSON by regex —
-     * avoids a Jsoup DOM build on ~1 MB pages. */
     private fun findViewerComponent(html: String): LivewireInitialData? = wireInitialDataRegex.findAll(html)
         .mapNotNull { match ->
             try {
@@ -258,11 +244,6 @@ abstract class LxHentai : KeiSource() {
 
     private fun decodeHtmlEntities(text: String): String = Parser.unescapeEntities(text, false)
 
-    /** Extracts the viewer prelude nested inside hex-encoded JS layers
-     * (`var _x = ["hex", ...]`). Walks up to 4 layers; 2 are used today.
-     * The prelude assembles `__lxV.m` (cipher key), `__lxV.t`/`__lxV.u`
-     * (Turnstile action/cData) and `__lxP.{a,b,c,d}` (cipher scheme) from
-     * string fragments, so those expressions are evaluated here. */
     private fun extractViewerConfig(html: String): ViewerConfig? {
         var candidates = listOf(html)
         repeat(4) {
@@ -317,9 +298,6 @@ abstract class LxHentai : KeiSource() {
 
     private fun assignRegex(name: String) = Regex("""\b${Regex.escape(name)}\s*=\s*([^;]+);""")
 
-    /** Evaluates the simple string concatenations the prelude is built from:
-     * string literals, `var` references, `.split('').reverse().join('')`,
-     * `[...].join('')` and `parseInt(...)`. */
     private fun evalJsValue(expr: String, vars: Map<String, String>): String? {
         val raw = expr.trim()
         parseIntRegex.matchEntire(raw)?.let { match ->
@@ -391,8 +369,6 @@ abstract class LxHentai : KeiSource() {
         value
     }
 
-    /** Finds `var _x = ["hex", ...]` arrays, decodes each to a JS layer.
-     * indexOf scanning is used instead of regex over array contents. */
     private fun decodeHexPayloads(text: String): List<String> {
         val layers = mutableListOf<String>()
         var offset = 0
@@ -407,8 +383,6 @@ abstract class LxHentai : KeiSource() {
         return layers
     }
 
-    /** Reads `"hex", ...` elements between [start] and [end] as one hex string.
-     * Returns null at the first non-hex character. */
     private fun extractHex(text: String, start: Int, end: Int): String? {
         // Hex entries are ~50 chars; decoys pack one long blob — bail early.
         val firstQuote = text.indexOf('"', start)
@@ -443,8 +417,6 @@ abstract class LxHentai : KeiSource() {
         return out.decodeToString().takeIf { it.isNotBlank() }
     }
 
-    /** Mirrors the site's `__lxXorB64`: each byte is XORed with the key
-     * at `(i * a + b) % keyLen` and a per-position mask `(i * c + d) & 0xFF`. */
     private fun xorB64Decode(payload: String, key: String, scheme: XorScheme): String? {
         if (payload.isEmpty() || key.isEmpty()) return null
         return try {
@@ -502,8 +474,6 @@ abstract class LxHentai : KeiSource() {
         }
 
         if (siteKey.isNotEmpty()) {
-            // The server validates the token against the action and cData nonce
-            // embedded in the viewer prelude.
             val turnstileToken = getTurnstileToken(
                 url = chapterUrl,
                 siteKey = siteKey,
@@ -573,7 +543,6 @@ abstract class LxHentai : KeiSource() {
                 ?.dispatches
                 ?.firstOrNull { it.event == "lx:srcs" }
                 ?: return imageUrls
-            // Livewire deep-merges the response memo (unlocked state + checksum) into the next request.
             parsed.serverMemo?.let { serverMemo = mergeJsonObjects(serverMemo, it) }
 
             val manifest = dispatch.data
@@ -621,8 +590,6 @@ abstract class LxHentai : KeiSource() {
         .set("Token", actionToken.ifEmpty { "x" })
         .build()
 
-    // ============================== Filters ===============================
-
     override val supportsFilterFetching get() = true
 
     override suspend fun fetchFilterData(): JsonElement = client.get("$baseUrl/tim-kiem", Fetch.DOCUMENT).asJsoup()
@@ -639,8 +606,6 @@ abstract class LxHentai : KeiSource() {
         .toJsonElement()
 
     override fun getFilterList(data: JsonElement?): FilterList = getFilters(data?.parseAs<List<GenreOption>>())
-
-    // ============================== Helpers ===============================
 
     private fun parseBackgroundUrl(styleValue: String?): String? {
         if (styleValue.isNullOrBlank()) return null
