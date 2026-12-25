@@ -26,10 +26,10 @@ import keiyoushi.utils.getTurnstileToken
 import keiyoushi.utils.parseAs
 import keiyoushi.utils.toJsonElement
 import keiyoushi.utils.toJsonRequestBody
-import keiyoushi.utils.xor
 import kotlinx.coroutines.CancellationException
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonNull
+import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import okhttp3.HttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrl
@@ -221,10 +221,11 @@ abstract class LxHentai : KeiSource() {
                 val component = findViewerComponent(chapterHtml)
                     ?: throw Exception("Không tìm thấy component ảnh")
                 val mfKid = component.serverMemo.getObjectOrNull("data")?.getStringOrNull("manifestKid")
+                    ?: viewer.mfKid
 
                 val csrfToken = csrfTokenRegex.find(chapterHtml)?.groupValues?.get(1).orEmpty()
                 val actionToken = getActionToken(chapterUrl, csrfToken, chapterHtml, viewer, mfKid)
-                val imageUrls = fetchImageManifest(chapterUrl, component, csrfToken, actionToken, viewer.mfKey)
+                val imageUrls = fetchImageManifest(chapterUrl, component, csrfToken, actionToken, viewer)
                 if (imageUrls.isEmpty()) return@repeat
 
                 val pageUrl = "$chapterUrl#$actionToken"
@@ -258,28 +259,126 @@ abstract class LxHentai : KeiSource() {
 
     private fun decodeHtmlEntities(text: String): String = Parser.unescapeEntities(text, false)
 
-    /** Extracts the viewer keys nested inside hex-encoded JS layers
+    /** Extracts the viewer prelude nested inside hex-encoded JS layers
      * (`var _x = ["hex", ...]`). Walks up to 4 layers; 2 are used today.
-     * `__lxMfkey` is returned with `\/` unescaped; the Turnstile action/nonce
-     * are required for the viewer unlock token. */
+     * The prelude assembles `__lxV.m` (cipher key), `__lxV.t`/`__lxV.u`
+     * (Turnstile action/cData) and `__lxP.{a,b,c,d}` (cipher scheme) from
+     * string fragments, so those expressions are evaluated here. */
     private fun extractViewerConfig(html: String): ViewerConfig? {
         var candidates = listOf(html)
         repeat(4) {
             val next = mutableListOf<String>()
             for (text in candidates) {
-                mfKeyRegex.find(text)?.let { match ->
-                    return ViewerConfig(
-                        mfKey = match.groupValues[1].replace("\\/", "/"),
-                        turnstileAction = tsActionRegex.find(text)?.groupValues?.get(1),
-                        turnstileCData = tsNonceRegex.find(text)?.groupValues?.get(1),
-                    )
-                }
+                parseViewerConfig(text)?.let { return it }
                 next.addAll(decodeHexPayloads(text))
             }
             if (next.isEmpty()) return null
             candidates = next
         }
         return null
+    }
+
+    private fun parseViewerConfig(text: String): ViewerConfig? {
+        if ("__lxV.m" !in text) return null
+        val vars = jsStringVarRegex.findAll(text).associate { match ->
+            match.groupValues[1] to jsUnescape(match.groupValues[2].ifEmpty { match.groupValues[3] })
+        }
+        fun value(name: String): String? = assignRegex(name).find(text)?.groupValues?.get(1)?.let { evalJsValue(it, vars) }
+
+        return ViewerConfig(
+            key = value("__lxV.m") ?: return null,
+            action = value("__lxV.t"),
+            cData = value("__lxV.u"),
+            mfKid = mfKidRegex.find(text)?.groupValues?.get(1),
+            scheme = XorScheme(
+                a = value("__lxP.a")?.toIntOrNull()?.takeIf { it > 0 } ?: 3,
+                b = value("__lxP.b")?.toIntOrNull()?.takeIf { it >= 0 } ?: 7,
+                c = value("__lxP.c")?.toIntOrNull()?.takeIf { it > 0 } ?: 31,
+                d = value("__lxP.d")?.toIntOrNull()?.takeIf { it >= 0 } ?: 13,
+            ),
+        )
+    }
+
+    private fun assignRegex(name: String) = Regex("""\b${Regex.escape(name)}\s*=\s*([^;]+);""")
+
+    /** Evaluates the simple string concatenations the prelude is built from:
+     * string literals, `var` references, `.split('').reverse().join('')` and
+     * `parseInt(...)` wrapped around them. */
+    private fun evalJsValue(expr: String, vars: Map<String, String>): String? {
+        val raw = expr.trim()
+        val value = parseIntRegex.matchEntire(raw)
+            ?.groupValues?.get(1)
+            ?.let { arrayJoinRegex.matchEntire(it)?.groupValues?.get(1) ?: it }
+            ?: raw
+
+        val out = StringBuilder()
+        for (part in splitJsPlus(value)) {
+            val term = part.trim()
+            val termValue = doubleQuoteRegex.matchEntire(term)?.groupValues?.get(1)?.let(::jsUnescape)
+                ?: singleQuoteRegex.matchEntire(term)?.groupValues?.get(1)
+                ?: reverseTermRegex.matchEntire(term)?.groupValues?.get(1)?.let { vars[it]?.reversed() }
+                ?: identifierRegex.matchEntire(term)?.value?.let { vars[it] }
+                ?: return null
+            out.append(termValue)
+        }
+        return out.toString()
+    }
+
+    private fun splitJsPlus(expr: String): List<String> {
+        val parts = mutableListOf<String>()
+        val current = StringBuilder()
+        var quote: Char? = null
+        var depth = 0
+        var i = 0
+        while (i < expr.length) {
+            val ch = expr[i]
+            if (quote != null) {
+                current.append(ch)
+                if (ch == '\\' && i + 1 < expr.length) {
+                    current.append(expr[++i])
+                } else if (ch == quote) {
+                    quote = null
+                }
+            } else {
+                when (ch) {
+                    '"', '\'' -> {
+                        quote = ch
+                        current.append(ch)
+                    }
+                    '(', '[' -> {
+                        depth++
+                        current.append(ch)
+                    }
+                    ')', ']' -> {
+                        depth--
+                        current.append(ch)
+                    }
+                    '+' -> if (depth == 0) {
+                        parts += current.toString()
+                        current.clear()
+                    } else {
+                        current.append(ch)
+                    }
+                    else -> current.append(ch)
+                }
+            }
+            i++
+        }
+        parts += current.toString()
+        return parts
+    }
+
+    private fun jsUnescape(value: String): String = if ('\\' in value) {
+        jsEscapeRegex.replace(value) { match ->
+            when (val escaped = match.groupValues[1]) {
+                "n" -> "\n"
+                "t" -> "\t"
+                "r" -> "\r"
+                else -> escaped
+            }
+        }
+    } else {
+        value
     }
 
     /** Finds `var _x = ["hex", ...]` arrays, decodes each to a JS layer.
@@ -334,10 +433,22 @@ abstract class LxHentai : KeiSource() {
         return out.decodeToString().takeIf { it.isNotBlank() }
     }
 
-    private fun xorB64Decode(payload: String, key: String): String? = try {
-        Base64.decode(payload, Base64.DEFAULT).xor(key.encodeToByteArray()).decodeToString()
-    } catch (_: Exception) {
-        null
+    /** Mirrors the site's `__lxXorB64`: each byte is XORed with the key
+     * at `(i * a + b) % keyLen` and a per-position mask `(i * c + d) & 0xFF`. */
+    private fun xorB64Decode(payload: String, key: String, scheme: XorScheme): String? {
+        if (payload.isEmpty() || key.isEmpty()) return null
+        return try {
+            val data = Base64.decode(payload, Base64.DEFAULT)
+            val keyBytes = key.encodeToByteArray()
+            val out = ByteArray(data.size) { i ->
+                val keyByte = keyBytes[(i * scheme.a + scheme.b) % keyBytes.size].toInt() and 0xFF
+                val mask = (i * scheme.c + scheme.d) and 0xFF
+                ((data[i].toInt() and 0xFF) xor keyByte xor mask).toByte()
+            }
+            out.decodeToString()
+        } catch (_: Exception) {
+            null
+        }
     }
 
     private suspend fun getActionToken(
@@ -368,17 +479,14 @@ abstract class LxHentai : KeiSource() {
         fun TokenResponse.resolveActionToken(): String? {
             actionToken?.takeIf { it.isNotEmpty() }?.let { return it }
             val encrypted = e ?: return null
-            return xorB64Decode(encrypted, viewer.mfKey)
+            return xorB64Decode(encrypted, viewer.key, viewer.scheme)
                 ?.parseAs<EncryptedToken>()
                 ?.at
         }
 
         val getResponse = client.get(tokenUrl, tokenHeaders, Fetch.XHR.from(chapterUrl), ensureSuccess = false)
         if (getResponse.isSuccessful) {
-            val data = getResponse.parseAs<TokenResponse>()
-            if (!data.isBot) {
-                data.resolveActionToken()?.let { return it }
-            }
+            getResponse.parseAs<TokenResponse>().resolveActionToken()?.let { return it }
         } else {
             getResponse.close()
         }
@@ -389,17 +497,14 @@ abstract class LxHentai : KeiSource() {
             val turnstileToken = getTurnstileToken(
                 url = chapterUrl,
                 siteKey = siteKey,
-                action = viewer.turnstileAction,
-                cData = viewer.turnstileCData,
+                action = viewer.action,
+                cData = viewer.cData,
             )
 
             val payload = TurnstilePayload(turnstileResponse = turnstileToken).toJsonRequestBody()
             val postResponse = client.post(tokenUrl, tokenHeaders, Fetch.XHR.from(chapterUrl), payload, ensureSuccess = false)
             if (postResponse.isSuccessful) {
-                val data = postResponse.parseAs<TokenResponse>()
-                if (!data.isBot) {
-                    data.resolveActionToken()?.let { return it }
-                }
+                postResponse.parseAs<TokenResponse>().resolveActionToken()?.let { return it }
             } else {
                 postResponse.close()
             }
@@ -408,7 +513,7 @@ abstract class LxHentai : KeiSource() {
         return ""
     }
 
-    private suspend fun fetchImageManifest(chapterUrl: String, component: LivewireInitialData, csrfToken: String, actionToken: String, mfKey: String): List<String> {
+    private suspend fun fetchImageManifest(chapterUrl: String, component: LivewireInitialData, csrfToken: String, actionToken: String, viewer: ViewerConfig): List<String> {
         val manifestHeaders = headersBuilder()
             .set("Accept", "text/html, application/xhtml+xml")
             .set("Content-Type", "application/json")
@@ -418,11 +523,12 @@ abstract class LxHentai : KeiSource() {
             .build()
 
         val imageUrls = mutableListOf<String>()
+        var serverMemo = component.serverMemo
         var cursor: String? = null
         repeat(20) {
             val message = LivewireMessage(
                 fingerprint = component.fingerprint,
-                serverMemo = component.serverMemo,
+                serverMemo = serverMemo,
                 updates = listOf(
                     LivewireUpdate(
                         type = "fireEvent",
@@ -446,23 +552,27 @@ abstract class LxHentai : KeiSource() {
                 message.toJsonRequestBody(),
             )
 
-            val dispatch = response.parseAs<LivewireResponse>()
-                .effects
+            val parsed = response.parseAs<LivewireResponse>()
+            val dispatch = parsed.effects
                 ?.dispatches
                 ?.firstOrNull { it.event == "lx:srcs" }
                 ?: return imageUrls
+            // Livewire deep-merges the response memo (unlocked state + checksum) into the next request.
+            parsed.serverMemo?.let { serverMemo = mergeJsonObjects(serverMemo, it) }
 
             val manifest = dispatch.data
                 ?.data
-                ?.let { xorB64Decode(it, mfKey) }
+                ?.let { xorB64Decode(it, viewer.key, viewer.scheme) }
                 ?.parseAs<ImageManifest>()
                 ?: return imageUrls
 
-            val chunk = manifest.u.take(manifest.k ?: manifest.u.size)
-            if (manifest.m != 1) imageUrls.clear()
+            val flags = manifest.f ?: dispatch.data?.flags.orEmpty()
+            val limit = manifest.k?.takeIf { it in 0..manifest.u.size } ?: manifest.u.size
+            val chunk = manifest.u.take(limit)
+            if ((manifest.m ?: 0) == 0) imageUrls.clear()
 
             chunk.forEachIndexed { index, url ->
-                if ((manifest.f.getOrNull(index) ?: 0) and 1 == 0) imageUrls += url
+                if ((flags.getOrNull(index) ?: 0) and 1 == 0) imageUrls += url
             }
 
             cursor = manifest.n?.takeIf { it.isNotEmpty() } ?: return imageUrls
@@ -470,6 +580,13 @@ abstract class LxHentai : KeiSource() {
 
         return imageUrls
     }
+
+    private fun mergeJsonObjects(base: JsonObject, patch: JsonObject): JsonObject = JsonObject(
+        base + patch.mapValues { (key, value) ->
+            val existing = base[key]
+            if (existing is JsonObject && value is JsonObject) mergeJsonObjects(existing, value) else value
+        },
+    )
 
     override fun getImageRequest(page: Page): Request {
         val imageUrl = page.imageUrl ?: throw Exception("Không tìm thấy URL ảnh")
@@ -522,16 +639,31 @@ abstract class LxHentai : KeiSource() {
     private val csrfTokenRegex = Regex("""var\s+csrf_token\s*=\s*'([^']+)'""")
     private val wireInitialDataRegex = Regex("""wire:initial-data="((?:[^"\\]|\\.)*)"""")
     private val recaptchaRegex = Regex("""var\s+recaptcha\s*=\s*'([^']+)'""")
-    private val mfKeyRegex = Regex("""__lxMfkey\s*=\s*"([^"]+)"""")
-    private val tsActionRegex = Regex("""__lxTsAction\s*=\s*"([^"]+)"""")
-    private val tsNonceRegex = Regex("""__lxTsNonce\s*=\s*"([^"]+)"""")
+    private val mfKidRegex = Regex("""var\s+__lxMfkid\s*=\s*"([^"]+)""")
     private val arrayStartRegex = Regex("""var\s+_\w+\s*=\s*\[""")
+    private val jsStringVarRegex = Regex("""var\s+([A-Za-z_$][\w$]*)\s*=\s*(?:"((?:[^"\\]|\\.)*)"|'([^']*)')""")
+    private val doubleQuoteRegex = Regex("""^"((?:[^"\\]|\\.)*)"$""")
+    private val singleQuoteRegex = Regex("""^'([^']*)'$""")
+    private val reverseTermRegex = Regex("""^([A-Za-z_$][\w$]*)\.split\(''\)\.reverse\(\)\.join\(''\)$""")
+    private val identifierRegex = Regex("""^[A-Za-z_$][\w$]*$""")
+    private val parseIntRegex = Regex("""^parseInt\((.+),\s*\d+\)$""")
+    private val arrayJoinRegex = Regex("""^\[(.*)\]\.join\(''\)$""")
+    private val jsEscapeRegex = Regex("""\\(.)""")
     private val backgroundUrlRegex = Regex("""background-image:\s*url\(['"]?([^'")]+)""", RegexOption.IGNORE_CASE)
     private val genreSlugRegex = Regex("""toggleGenre\('([^']+)'\)""")
 }
 
 private class ViewerConfig(
-    val mfKey: String,
-    val turnstileAction: String?,
-    val turnstileCData: String?,
+    val key: String,
+    val action: String?,
+    val cData: String?,
+    val mfKid: String?,
+    val scheme: XorScheme,
+)
+
+private class XorScheme(
+    val a: Int,
+    val b: Int,
+    val c: Int,
+    val d: Int,
 )

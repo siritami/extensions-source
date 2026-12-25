@@ -16,8 +16,8 @@ internal class TokenResponse(
     @SerialName("is_bot")
     val isBot: Boolean = true,
     @SerialName("action_token")
-    val actionToken: String?,
-    val e: String?,
+    val actionToken: String? = null,
+    val e: String? = null,
 )
 
 @Serializable
@@ -53,7 +53,8 @@ internal class LivewireUpdatePayload(
 
 @Serializable
 internal class LivewireResponse(
-    val effects: LivewireEffects?,
+    val effects: LivewireEffects? = null,
+    val serverMemo: JsonObject? = null,
 )
 
 @Serializable
@@ -63,20 +64,21 @@ internal class LivewireEffects(
 
 @Serializable
 internal class LivewireDispatch(
-    val event: String?,
-    val data: LivewireDispatchData?,
+    val event: String? = null,
+    val data: LivewireDispatchData? = null,
 )
 
 @Serializable
 internal class LivewireDispatchData(
-    val data: String?,
+    val data: String? = null,
+    val flags: List<Int>? = null,
 )
 
 @Serializable
 internal class ImageManifest(
     val u: List<String> = emptyList(),
-    val f: List<Int> = emptyList(),
-    val k: Int?,
-    val n: String?,
-    val m: Int?,
+    val f: List<Int>? = null,
+    val k: Int? = null,
+    val n: String? = null,
+    val m: Int? = null,
 )
