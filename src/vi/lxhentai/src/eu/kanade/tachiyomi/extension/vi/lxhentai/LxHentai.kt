@@ -17,6 +17,7 @@ import keiyoushi.source.model.SManga
 import keiyoushi.source.model.SMangaUpdate
 import keiyoushi.utils.MarkdownDescription
 import keiyoushi.utils.asJsoup
+import keiyoushi.utils.comicTypeLanguage
 import keiyoushi.utils.decodeHex
 import keiyoushi.utils.firstInstanceOrNull
 import keiyoushi.utils.getObjectOrNull
@@ -40,6 +41,9 @@ import okhttp3.Response
 import org.jsoup.nodes.Document
 import org.jsoup.nodes.Element
 import org.jsoup.parser.Parser
+import java.time.ZoneId
+import java.time.format.DateTimeFormatter
+import java.util.Locale
 import kotlin.time.Instant
 
 @Source
@@ -137,16 +141,9 @@ abstract class LxHentai : KeiSource() {
     }
 
     private fun parseMangaDetails(document: Document, manga: SManga): SManga {
-        val altNames = listOfNotNull(
-            document.infoRow("Tên khác:")
-                ?.selectFirst("> span:not(.font-semibold)")
-                ?.text()
-                ?.takeIf { it.isNotBlank() },
-        )
-
-        val summary = document.select("p:contains(Tóm tắt) ~ p").joinToString("\n") { it.wholeText() }
+        val format = document.infoRowValue("Định dạng:")
         val description = MarkdownDescription.Builder()
-            .description(summary)
+            .description(document.selectFirst("p:contains(Tóm tắt) ~ p"))
             .build()
 
         return SManga(
@@ -158,23 +155,92 @@ abstract class LxHentai : KeiSource() {
                 ?.select("a[href*=/tac-gia/]")
                 ?.joinToString { it: Element -> it.text() }
                 ?.ifEmpty { null },
+            artist = document.infoRow("Tác giả:")
+                ?.select("a[href*=/tac-gia/]")
+                ?.joinToString { it: Element -> it.text() }
+                ?.ifEmpty { null },
             genres = document.infoRow("Thể loại:")
                 ?.select("a[href*=/the-loai/]")
                 ?.map { it: Element -> it.text() }.orEmpty(),
-            altTitles = altNames,
+            altTitles = document.parseAltTitles(),
             description = description,
             status = parseStatus(document.infoRow("Tình trạng:")?.text()),
+            contentRating = SManga.ContentRating.Adults,
+            originalLanguage = comicTypeLanguage(format),
             stats = SManga.Stats(
-                views = document.infoRow("Lượt xem:")
-                    ?.selectFirst("> span:not(.font-semibold)")
-                    ?.text()
-                    ?.parseCount(),
+                views = document.infoRowValue("Lượt xem:")?.parseCount(),
+                likes = document.parseUpVotes(),
+            ),
+            extraInfo = listOfNotNull(
+                format?.let { SManga.ExtraInfo("Định dạng", it) },
+                document.infoRowValue("Nhóm dịch:")?.let { SManga.ExtraInfo("Nhóm dịch", it) },
+                document.infoRowValue("Doujinshi:")?.let { SManga.ExtraInfo("Doujinshi", it) },
+                document.infoRowValue("Thực hiện:")?.let { SManga.ExtraInfo("Thực hiện", it) },
+                document.infoRowValue("Hoàn thiện:")?.let { SManga.ExtraInfo("Hoàn thiện", it) },
+                document.parseLastUpdated()?.let { SManga.ExtraInfo("Lần cuối", it) },
             ),
         )
     }
 
     private fun Document.infoRow(label: String): Element? = select("div")
         .firstOrNull { row: Element -> row.selectFirst("> span.font-semibold")?.text() == label }
+
+    private fun Document.infoRowValue(label: String): String? {
+        val row = infoRow(label) ?: return null
+        val container = row.selectFirst("> span:not(.font-semibold)") ?: row.selectFirst("> a") ?: return null
+        val links = if (container.normalName() == "a") listOf(container) else container.select("a")
+        return links.map { it.text().trim() }
+            .filter { it.isNotEmpty() }
+            .joinToString()
+            .ifEmpty { container.text().trim() }
+            .takeIf { it.isNotEmpty() }
+    }
+
+    private fun Document.parseAltTitles(): List<String> {
+        val row = infoRow("Tên khác:") ?: return emptyList()
+        val cell = row.selectFirst("> span:not(.font-semibold)") ?: return emptyList()
+        val fragments = cell.select("a")
+            .map { it.text().trim() }
+            .filter { it.isNotEmpty() }
+            .ifEmpty { listOf(cell.text().trim()).filter { it.isNotEmpty() } }
+        val titles = mutableListOf<String>()
+        val current = StringBuilder()
+        var depth = 0
+        for (fragment in fragments) {
+            if (current.isNotEmpty()) {
+                if (depth > 0) {
+                    current.append(' ')
+                } else {
+                    titles += current.toString()
+                    current.setLength(0)
+                }
+            }
+            current.append(fragment)
+            val opened = fragment.count { it == '[' || it == '(' }
+            val closed = fragment.count { it == ']' || it == ')' }
+            depth = (depth + opened - closed).coerceAtLeast(0)
+        }
+        if (current.isNotEmpty()) titles += current.toString()
+        return titles.map { it.replace(whitespaceRegex, " ").trim() }.filter { it.isNotEmpty() }.distinct()
+    }
+
+    private fun Document.parseLastUpdated(): String? {
+        val raw = infoRow("Lần cuối:")
+            ?.selectFirst("> span.timeago[datetime]")
+            ?.attr("datetime")
+            ?: return null
+        val instant = Instant.parseOrNull(raw) ?: return null
+        return java.time.Instant.ofEpochMilli(instant.toEpochMilliseconds())
+            .atZone(siteZone)
+            .format(lastUpdatedFormat)
+    }
+
+    private fun Document.parseUpVotes(): Long? = select("[wire\\:initial-data]")
+        .asSequence()
+        .map { it.attr("wire:initial-data") }
+        .firstOrNull { it.contains("vote-manga") }
+        ?.let { Parser.unescapeEntities(it, false) }
+        ?.let { upVoteRegex.find(it)?.groupValues?.get(1)?.toLongOrNull() }
 
     private fun parseStatus(rawStatus: String?): SManga.Status {
         val status = rawStatus?.lowercase() ?: return SManga.Status.UNKNOWN
@@ -644,6 +710,10 @@ abstract class LxHentai : KeiSource() {
     private val jsEscapeRegex = Regex("""\\(.)""")
     private val backgroundUrlRegex = Regex("""background-image:\s*url\(['"]?([^'")]+)""", RegexOption.IGNORE_CASE)
     private val genreSlugRegex = Regex("""toggleGenre\('([^']+)'\)""")
+    private val whitespaceRegex = Regex("""\s+""")
+    private val upVoteRegex = Regex(""""total_up_vote":(\d+)""")
+    private val lastUpdatedFormat = DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm", Locale.ROOT)
+    private val siteZone = ZoneId.of("Asia/Ho_Chi_Minh")
 }
 
 private class ViewerConfig(
