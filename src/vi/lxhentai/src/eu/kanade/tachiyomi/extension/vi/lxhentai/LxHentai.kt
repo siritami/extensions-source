@@ -23,6 +23,7 @@ import keiyoushi.utils.getObjectOrNull
 import keiyoushi.utils.getStringOrNull
 import keiyoushi.utils.getTurnstileToken
 import keiyoushi.utils.parseAs
+import keiyoushi.utils.parseCount
 import keiyoushi.utils.toJsonElement
 import keiyoushi.utils.toJsonRequestBody
 import kotlinx.coroutines.CancellationException
@@ -136,10 +137,12 @@ abstract class LxHentai : KeiSource() {
     }
 
     private fun parseMangaDetails(document: Document, manga: SManga): SManga {
-        val altNames = document.infoRow("Tên khác:")
-            ?.select("a, span:not(.font-semibold)")
-            ?.map { it.text() }
-            .orEmpty()
+        val altNames = listOfNotNull(
+            document.infoRow("Tên khác:")
+                ?.selectFirst("> span:not(.font-semibold)")
+                ?.text()
+                ?.takeIf { it.isNotBlank() },
+        )
 
         val summary = document.select("p:contains(Tóm tắt) ~ p").joinToString("\n") { it.wholeText() }
         val description = MarkdownDescription.Builder()
@@ -161,6 +164,12 @@ abstract class LxHentai : KeiSource() {
             altTitles = altNames,
             description = description,
             status = parseStatus(document.infoRow("Tình trạng:")?.text()),
+            stats = SManga.Stats(
+                views = document.infoRow("Lượt xem:")
+                    ?.selectFirst("> span:not(.font-semibold)")
+                    ?.text()
+                    ?.parseCount(),
+            ),
         )
     }
 
