@@ -19,7 +19,6 @@ import keiyoushi.utils.MarkdownDescription
 import keiyoushi.utils.asJsoup
 import keiyoushi.utils.decodeHex
 import keiyoushi.utils.firstInstanceOrNull
-import keiyoushi.utils.get
 import keiyoushi.utils.getObjectOrNull
 import keiyoushi.utils.getStringOrNull
 import keiyoushi.utils.getTurnstileToken
@@ -279,11 +278,28 @@ abstract class LxHentai : KeiSource() {
     }
 
     private fun parseViewerConfig(text: String): ViewerConfig? {
-        if ("__lxV.m" !in text) return null
+        val assignments = viewerAssignRegex.findAll(text).map { match ->
+            val holder = match.groupValues[1]
+            val property = match.groupValues[2].ifEmpty { match.groupValues[3] }
+            "$holder.$property" to match.groupValues[4]
+        }.toList()
+        if (assignments.none { it.first == "__lxV.m" }) return null
         val vars = jsStringVarRegex.findAll(text).associate { match ->
             match.groupValues[1] to jsUnescape(match.groupValues[2].ifEmpty { match.groupValues[3] })
+        }.toMutableMap()
+        var passes = 0
+        while (passes++ < 4) {
+            var changed = false
+            for ((name, expr) in assignments) {
+                val evaluated = evalJsValue(expr, vars) ?: continue
+                if (vars[name] != evaluated) {
+                    vars[name] = evaluated
+                    changed = true
+                }
+            }
+            if (!changed) break
         }
-        fun value(name: String): String? = assignRegex(name).find(text)?.groupValues?.get(1)?.let { evalJsValue(it, vars) }
+        fun value(name: String): String? = vars[name] ?: assignRegex(name).find(text)?.groupValues?.get(1)?.let { evalJsValue(it, vars) }
 
         return ViewerConfig(
             key = value("__lxV.m") ?: return null,
@@ -302,29 +318,36 @@ abstract class LxHentai : KeiSource() {
     private fun assignRegex(name: String) = Regex("""\b${Regex.escape(name)}\s*=\s*([^;]+);""")
 
     /** Evaluates the simple string concatenations the prelude is built from:
-     * string literals, `var` references, `.split('').reverse().join('')` and
-     * `parseInt(...)` wrapped around them. */
+     * string literals, `var` references, `.split('').reverse().join('')`,
+     * `[...].join('')` and `parseInt(...)`. */
     private fun evalJsValue(expr: String, vars: Map<String, String>): String? {
         val raw = expr.trim()
-        val value = parseIntRegex.matchEntire(raw)
-            ?.groupValues?.get(1)
-            ?.let { arrayJoinRegex.matchEntire(it)?.groupValues?.get(1) ?: it }
-            ?: raw
-
-        val out = StringBuilder()
-        for (part in splitJsPlus(value)) {
-            val term = part.trim()
-            val termValue = doubleQuoteRegex.matchEntire(term)?.groupValues?.get(1)?.let(::jsUnescape)
-                ?: singleQuoteRegex.matchEntire(term)?.groupValues?.get(1)
-                ?: reverseTermRegex.matchEntire(term)?.groupValues?.get(1)?.let { vars[it]?.reversed() }
-                ?: identifierRegex.matchEntire(term)?.value?.let { vars[it] }
-                ?: return null
-            out.append(termValue)
+        parseIntRegex.matchEntire(raw)?.let { match ->
+            return evalJsValue(match.groupValues[1], vars)?.trim()?.toLongOrNull()?.toString()
         }
-        return out.toString()
+        arrayJoinRegex.matchEntire(raw)?.let { match ->
+            val out = StringBuilder()
+            for (part in splitJsTopLevel(match.groupValues[1], ',')) {
+                out.append(evalJsValue(part, vars) ?: return null)
+            }
+            return out.toString()
+        }
+        val parts = splitJsTopLevel(raw, '+')
+        if (parts.size > 1) {
+            val out = StringBuilder()
+            for (part in parts) {
+                out.append(evalJsValue(part, vars) ?: return null)
+            }
+            return out.toString()
+        }
+        val term = raw
+        return doubleQuoteRegex.matchEntire(term)?.groupValues?.get(1)?.let(::jsUnescape)
+            ?: singleQuoteRegex.matchEntire(term)?.groupValues?.get(1)
+            ?: reverseTermRegex.matchEntire(term)?.groupValues?.get(1)?.let { vars[it]?.reversed() }
+            ?: identifierRegex.matchEntire(term)?.value?.let { vars[it] }
     }
 
-    private fun splitJsPlus(expr: String): List<String> {
+    private fun splitJsTopLevel(expr: String, separator: Char): List<String> {
         val parts = mutableListOf<String>()
         val current = StringBuilder()
         var quote: Char? = null
@@ -353,7 +376,7 @@ abstract class LxHentai : KeiSource() {
                         depth--
                         current.append(ch)
                     }
-                    '+' -> if (depth == 0) {
+                    separator -> if (depth == 0) {
                         parts += current.toString()
                         current.clear()
                     } else {
@@ -513,7 +536,13 @@ abstract class LxHentai : KeiSource() {
         return ""
     }
 
-    private suspend fun fetchImageManifest(chapterUrl: String, component: LivewireInitialData, csrfToken: String, actionToken: String, viewer: ViewerConfig): List<String> {
+    private suspend fun fetchImageManifest(
+        chapterUrl: String,
+        component: LivewireInitialData,
+        csrfToken: String,
+        actionToken: String,
+        viewer: ViewerConfig,
+    ): List<String> {
         val manifestHeaders = headersBuilder()
             .set("Accept", "text/html, application/xhtml+xml")
             .set("Content-Type", "application/json")
@@ -639,13 +668,16 @@ abstract class LxHentai : KeiSource() {
     private val csrfTokenRegex = Regex("""var\s+csrf_token\s*=\s*'([^']+)'""")
     private val wireInitialDataRegex = Regex("""wire:initial-data="((?:[^"\\]|\\.)*)"""")
     private val recaptchaRegex = Regex("""var\s+recaptcha\s*=\s*'([^']+)'""")
-    private val mfKidRegex = Regex("""var\s+__lxMfkid\s*=\s*"([^"]+)""")
+    private val mfKidRegex = Regex("""var\s+__lxMfkid\s*=\s*["']([^"']+)["']""")
     private val arrayStartRegex = Regex("""var\s+_\w+\s*=\s*\[""")
     private val jsStringVarRegex = Regex("""var\s+([A-Za-z_$][\w$]*)\s*=\s*(?:"((?:[^"\\]|\\.)*)"|'([^']*)')""")
+    private val viewerAssignRegex = Regex(
+        """(?<![\w$.])(__lx[A-Za-z0-9_]*)\s*(?:\.\s*([A-Za-z_$][\w$]*)|\[\s*['"]([A-Za-z_$][\w$]*)['"]\s*\])\s*=\s*([^;]+);""",
+    )
     private val doubleQuoteRegex = Regex("""^"((?:[^"\\]|\\.)*)"$""")
     private val singleQuoteRegex = Regex("""^'([^']*)'$""")
-    private val reverseTermRegex = Regex("""^([A-Za-z_$][\w$]*)\.split\(''\)\.reverse\(\)\.join\(''\)$""")
-    private val identifierRegex = Regex("""^[A-Za-z_$][\w$]*$""")
+    private val reverseTermRegex = Regex("""^([A-Za-z_$][\w$]*(?:\.[A-Za-z_$][\w$]*)*)\.split\(''\)\.reverse\(\)\.join\(''\)$""")
+    private val identifierRegex = Regex("""^[A-Za-z_$][\w$]*(?:\.[A-Za-z_$][\w$]*)*$""")
     private val parseIntRegex = Regex("""^parseInt\((.+),\s*\d+\)$""")
     private val arrayJoinRegex = Regex("""^\[(.*)\]\.join\(''\)$""")
     private val jsEscapeRegex = Regex("""\\(.)""")
