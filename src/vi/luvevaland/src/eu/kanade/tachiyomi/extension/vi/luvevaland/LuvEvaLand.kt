@@ -11,9 +11,11 @@ import keiyoushi.source.model.Page
 import keiyoushi.source.model.SChapter
 import keiyoushi.source.model.SManga
 import keiyoushi.source.model.SMangaUpdate
+import keiyoushi.utils.MarkdownDescription
 import keiyoushi.utils.asJsoup
 import keiyoushi.utils.firstInstanceOrNull
 import keiyoushi.utils.parseAs
+import keiyoushi.utils.parseCount
 import keiyoushi.utils.toJsonElement
 import keiyoushi.utils.tryParseDate
 import kotlinx.serialization.json.JsonElement
@@ -173,12 +175,28 @@ abstract class LuvEvaLand : KeiSource() {
         fetchDetails: Boolean,
         fetchChapters: Boolean,
     ): SMangaUpdate {
-        val document = getDocument("$baseUrl${manga.url}")
+        val document = if (fetchDetails || fetchChapters) getDocument("$baseUrl${manga.url}") else null
         return SMangaUpdate(
-            manga = parseMangaDetails(document, manga),
-            chapters = parseChapterList(document),
+            manga = {
+                if (fetchDetails && document != null) parseMangaDetails(document, manga) else manga
+            },
+            chapters = {
+                if (fetchChapters && document != null) {
+                    parseChapterList(document, scanlatorsFromDocument(document))
+                } else {
+                    chapters
+                }
+            },
         )
     }
+
+    private fun scanlatorsFromDocument(document: Document): List<String> = document
+        .select(".book__detail-text")
+        .firstOrNull { it.selectFirst("span")?.text()?.trim()?.trimEnd(':') == "Chuyển ngữ" }
+        ?.select("a")
+        ?.mapNotNull { it.text().trim().takeIf(String::isNotEmpty) }
+        .orEmpty()
+        .distinct()
 
     private fun parseMangaDetails(document: Document, manga: SManga): SManga {
         val detailElement = document.selectFirst(".book__detail-container, .book__detail-contain, .comic-info")
@@ -201,10 +219,46 @@ abstract class LuvEvaLand : KeiSource() {
                     ?: document.selectFirst(".comic-status-detail, .comic-status")?.text(),
             )
             genres = (detailElement ?: document).select(".book__detail-text:matchesOwn((?i)^\\s*Tag:) a[href*=/the-loai/], a[href*=/the-loai/]")
-                .map { it.text() }
-            description = parseDescription(document)
+                .map { it.text().trim() }
+                .filter { it.isNotEmpty() }
+            description = MarkdownDescription.Builder()
+                .description(parseDescription(document))
+                .build()
+            stats = SManga.Stats(
+                views = viewRegex.find(document.selectFirst(".comic-review-inner")?.text().orEmpty())
+                    ?.groupValues
+                    ?.get(1)
+                    ?.parseCount(),
+                followers = document.select(".comic-follow-icon")
+                    .firstOrNull { it.attr("title").isEmpty() }
+                    ?.parent()
+                    ?.selectFirst("strong")
+                    ?.text()
+                    ?.parseCount(),
+            )
+            val ratingScore = document.selectFirst(".comic-score")?.text()?.trim()?.replace(',', '.')?.toDoubleOrNull()
+            val voteCount = document.select(".star-count").mapNotNull { it.text().parseCount() }.sum()
+            if (ratingScore != null && ratingScore > 0 && voteCount > 0) {
+                rating = SManga.Rating.of(ratingScore, 5, voteCount)
+            }
+            extraInfo = listOfNotNull(
+                detailValue(document, "Chuyển ngữ")?.let { SManga.ExtraInfo("Nhóm dịch", it) },
+                detailValue(document, "Tổng số chương")?.let { SManga.ExtraInfo("Tổng số chương", it) },
+            )
+            if (genres.any { it in adultTags }) contentRating = SManga.ContentRating.Adults
         }
     }
+
+    private fun detailValue(document: Document, label: String): String? = document
+        .select(".book__detail-text")
+        .firstOrNull { it.selectFirst("span")?.text()?.trim()?.trimEnd(':') == label }
+        ?.text()
+        ?.substringAfter(':', "")
+        ?.trim()
+        ?.takeIf { it.isNotEmpty() }
+
+    private val viewRegex = Regex("""([0-9.,]+)\s*views""")
+    private val adultTags = setOf("18+", "19+", "Adult", "Smut", "Hentai", "NSFW")
 
     private fun parseDescription(document: Document): String? {
         val introPaneId = document.selectFirst("a[role=tab][href^=#]:matchesOwn((?i)GIỚI THIỆU)")
@@ -227,8 +281,8 @@ abstract class LuvEvaLand : KeiSource() {
 
     // ============================== Chapters ==============================
 
-    private fun parseChapterList(document: Document): List<SChapter> = extractChapterRows(document)
-        .mapNotNull(::chapterFromRow)
+    private fun parseChapterList(document: Document, scanlators: List<String>): List<SChapter> = extractChapterRows(document)
+        .mapNotNull { chapterFromRow(it, scanlators) }
         .sortedByDescending { it.first }
         .map { it.second }
         .distinctBy { it.url }
@@ -237,7 +291,7 @@ abstract class LuvEvaLand : KeiSource() {
         .select("table.list-chapter tbody tr, table.list-chapter__container tbody tr, .chapter-list-inner tr, tr.sort-item")
         .ifEmpty { document.select("table tr") }
 
-    private fun chapterFromRow(element: Element): Pair<Int, SChapter>? {
+    private fun chapterFromRow(element: Element, scanlators: List<String>): Pair<Int, SChapter>? {
         val chapterNameElement = element.selectFirst("td.list-chapter__name a, td:first-child a") ?: return null
 
         val chapterLinkElement = element.selectFirst("a[href*=/chap], a[href*=/chuong], a[href*=/chapter]") ?: return null
@@ -258,9 +312,16 @@ abstract class LuvEvaLand : KeiSource() {
         return chapterOrder to SChapter.create().apply {
             name = chapterName
             setUrlWithoutDomain(chapterUrl)
+            number = chapterNameNumberRegex.find(chapterName)?.groupValues?.get(1)?.toDoubleOrNull() ?: Double.NaN
+            this.scanlators = scanlators
             dateUpload = chapterDate
+            stats = SChapter.Stats(
+                views = element.selectFirst("td.list-chapter__view")?.text()?.parseCount(),
+            )
         }
     }
+
+    private val chapterNameNumberRegex = Regex("""(?i)(?:chap|chương|chuong|chapter)\s*([0-9]+(?:\.[0-9]+)?)""")
 
     private fun parseDate(date: String): Long = dateFormat.tryParseDate(date, dateZone)
 
