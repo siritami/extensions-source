@@ -2,6 +2,8 @@ package eu.kanade.tachiyomi.extension.vi.daomeoden
 
 import keiyoushi.source.model.SChapter
 import keiyoushi.source.model.SManga
+import keiyoushi.utils.comicTypeLanguage
+import keiyoushi.utils.escapeMarkdown
 import keiyoushi.utils.tryParseDateTime
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
@@ -79,6 +81,11 @@ class MangaDetailDto(
     val images: ImagesDto = ImagesDto(),
     val categories: List<NamedDto> = emptyList(),
     val tags: List<NamedDto> = emptyList(),
+    val authors: List<NamedDto> = emptyList(),
+    @SerialName("is_adult") val isAdult: Boolean = false,
+    val statics: StaticsDto? = null,
+    val views: Long? = null,
+    val bookmarks: Long? = null,
     val recommendations: JsonElement = JsonNull,
 ) {
     fun toSManga(mangaUrl: String): SManga = SManga.create().apply {
@@ -86,12 +93,27 @@ class MangaDetailDto(
         title = name.ifEmpty { this@MangaDetailDto.title }
         thumbnailUrl = images.coverUrl
         status = parseStatus(this@MangaDetailDto.status?.name)
-        author = this@MangaDetailDto.author?.takeIf { it.isNotBlank() && it != "Đang cập nhật" }
+        author = authors.map { it.name.trim() }
+            .filter { it.isNotEmpty() }
+            .takeIf { it.isNotEmpty() }
+            ?.joinToString(", ")
+            ?: this@MangaDetailDto.author?.takeIf { it.isNotBlank() && it != "Đang cập nhật" }
         genres = (categories + tags).map { it.name }.distinct()
+        originalLanguage = (categories + tags).firstNotNullOfOrNull { comicTypeLanguage(it.name) }
+        contentRating = if (isAdult) SManga.ContentRating.Adults else null
+        stats = SManga.Stats(views = statics?.viewsAll ?: this@MangaDetailDto.views, followers = bookmarks)
         description = this@MangaDetailDto.description
             ?.let { Jsoup.parseBodyFragment(it).text() }
+            ?.trim()
+            ?.takeIf { it.isNotEmpty() }
+            ?.escapeMarkdown()
     }
 }
+
+@Serializable
+class StaticsDto(
+    @SerialName("views_all") val viewsAll: Long? = null,
+)
 
 @Serializable
 class ChapterListResponse(
@@ -106,12 +128,14 @@ class ChapterDto(
     val title: String = "",
     @SerialName("updated_at") val updatedAt: String? = null,
     val url: String = "",
+    val views: Long? = null,
 ) {
     fun toSChapter(): SChapter = SChapter.create().apply {
         url = this@ChapterDto.url
         name = title.ifEmpty { "Chapter ${this@ChapterDto.number}" }
         number = this@ChapterDto.number
         dateUpload = chapterDateFormat.tryParseDateTime(updatedAt, chapterDateZone)
+        stats = SChapter.Stats(views = views)
     }
 }
 
