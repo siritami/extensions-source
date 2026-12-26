@@ -111,7 +111,7 @@ abstract class YuriLand : KeiSource() {
         val segments = url.pathSegments
         if (segments.firstOrNull() != "manga") return null
         val slug = segments.getOrNull(1)?.takeIf { it.isNotEmpty() } ?: return null
-        return parseMangaDetails(getDocument("$baseUrl/manga/$slug"), slug).apply { initialized = true }
+        return parseMangaDetails(getDocument("$baseUrl/manga/$slug".toHttpUrl()), slug).apply { initialized = true }
     }
 
     override suspend fun getMangaUpdate(
@@ -120,7 +120,7 @@ abstract class YuriLand : KeiSource() {
         fetchDetails: Boolean,
         fetchChapters: Boolean,
     ): SMangaUpdate {
-        val document = getDocument(getMangaUrl(manga))
+        val document = getDocument(getMangaUrl(manga).toHttpUrl())
         return SMangaUpdate(
             manga = parseMangaDetails(document, manga.url),
             chapters = parseChapterList(document, manga.url),
@@ -165,7 +165,8 @@ abstract class YuriLand : KeiSource() {
         )
     }
 
-    private fun Document.metaValue(label: String): String? = select("dl.meta-rows > div").firstOrNull { it.selectFirst("dt")?.text() == label }
+    private fun Document.metaValue(label: String): String? = select("dl.meta-rows > div")
+        .firstOrNull { it.selectFirst("dt")?.text() == label }
         ?.selectFirst("dd")
         ?.textOrNull()
 
@@ -189,7 +190,7 @@ abstract class YuriLand : KeiSource() {
 
     override suspend fun getPageList(chapter: SChapter): List<Page> {
         val chapterUrl = getChapterUrl(chapter)
-        val container = getDocument(chapterUrl).selectFirst("div[data-chapter-images]") ?: return emptyList()
+        val container = getDocument(chapterUrl.toHttpUrl()).selectFirst("div[data-chapter-images]") ?: return emptyList()
         val imageUrls = if (container.hasAttr("data-loaded")) {
             container.select("img").mapNotNull { it.absUrl("src").takeIf(String::isNotEmpty) }
         } else {
@@ -207,7 +208,7 @@ abstract class YuriLand : KeiSource() {
 
     override val supportsFilterFetching get() = true
 
-    override suspend fun fetchFilterData(): JsonElement = parseFilterData(getDocument("$baseUrl/filter")).toJsonElement()
+    override suspend fun fetchFilterData(): JsonElement = parseFilterData(getDocument("$baseUrl/filter".toHttpUrl())).toJsonElement()
 
     private fun parseFilterData(document: Document): FilterData {
         val form = document.selectFirst("form.filter-panel") ?: error("Missing filter form")
@@ -230,5 +231,5 @@ abstract class YuriLand : KeiSource() {
 
     override fun getFilterList(data: JsonElement?): FilterList = data?.parseAs<FilterData>()?.let(::getFilters) ?: FilterList()
 
-    private suspend fun getDocument(url: String): Document = client.get(url, Fetch.DOCUMENT).asJsoup()
+    private suspend fun getDocument(url: HttpUrl): Document = client.get(url, Fetch.DOCUMENT).asJsoup()
 }
