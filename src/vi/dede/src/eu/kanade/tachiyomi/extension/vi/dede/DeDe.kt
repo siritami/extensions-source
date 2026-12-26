@@ -125,10 +125,18 @@ abstract class DeDe : KeiSource() {
         fetchDetails: Boolean,
         fetchChapters: Boolean,
     ): SMangaUpdate {
-        val document = client.get(getMangaUrl(manga), Fetch.DOCUMENT).asJsoup()
+        val document = if (fetchDetails || fetchChapters) {
+            client.get(getMangaUrl(manga), Fetch.DOCUMENT).asJsoup()
+        } else {
+            null
+        }
         return SMangaUpdate(
-            manga = parseMangaDetails(document, manga),
-            chapters = parseChapterList(document),
+            manga = {
+                if (fetchDetails && document != null) parseMangaDetails(document, manga) else manga
+            },
+            chapters = {
+                if (fetchChapters && document != null) parseChapterList(document) else chapters
+            },
         )
     }
 
@@ -156,7 +164,11 @@ abstract class DeDe : KeiSource() {
             description = MarkdownDescription.Builder()
                 .description(document.sectionElement("Tóm tắt"))
                 .build(),
-            stats = SManga.Stats(views = document.viewCount()?.parseCount()),
+            stats = SManga.Stats(
+                views = document.viewCount()?.parseCount(),
+                likes = document.likeCount()?.parseCount(),
+            ),
+            contentRating = SManga.ContentRating.Adults,
             memo = existing.memo,
         )
     }
@@ -164,6 +176,8 @@ abstract class DeDe : KeiSource() {
     private fun Document.ratingScore(): Double? = selectFirst("#rating-score")?.textOrNull()?.toDoubleOrNull()
 
     private fun Document.viewCount(): String? = selectFirst(".if-desc__interact a:has(img[src*='icon-mat2'])")?.textOrNull()
+
+    private fun Document.likeCount(): String? = selectFirst("#story-like-btn .count_liked")?.textOrNull()
 
     private fun Document.infoValue(label: String): String? = select(".if-desc__rating")
         .firstOrNull { it.selectFirst(".if-desc-title")?.text() == label }
@@ -193,9 +207,12 @@ abstract class DeDe : KeiSource() {
         val href = absUrl("href")
 
         return SChapter(url = getUrlWithoutDomain(href), name = attr("title").trim()).apply {
+            number = chapterNumberRegex.find(name)?.groupValues?.get(1)?.toDoubleOrNull() ?: Double.NaN
             dateUpload = chapterDateFormat.tryParseDate(date, ZoneId.of("Asia/Ho_Chi_Minh"))
         }
     }
+
+    private val chapterNumberRegex = Regex("""(?i)chương\s*([0-9]+(?:\.[0-9]+)?)""")
 
     private val chapterDateFormat = DateTimeFormatter.ofPattern("d/M/yyyy", Locale.ROOT)
 
