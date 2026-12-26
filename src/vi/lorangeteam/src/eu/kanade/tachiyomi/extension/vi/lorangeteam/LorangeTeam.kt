@@ -13,7 +13,9 @@ import keiyoushi.source.model.SMangaUpdate
 import keiyoushi.utils.MarkdownDescription
 import keiyoushi.utils.asJsoup
 import keiyoushi.utils.attrOrNull
+import keiyoushi.utils.comicTypeLanguage
 import keiyoushi.utils.parseAs
+import keiyoushi.utils.parseCount
 import keiyoushi.utils.textOrNull
 import keiyoushi.utils.toJsonElement
 import kotlinx.serialization.json.JsonElement
@@ -77,9 +79,28 @@ abstract class LorangeTeam : KeiSource() {
         fetchDetails: Boolean,
         fetchChapters: Boolean,
     ): SMangaUpdate {
-        val document = client.get(getMangaUrl(manga), Fetch.DOCUMENT).asJsoup()
-        return SMangaUpdate(document.toSManga(manga.url), document.toSChapters())
+        val document = if (fetchDetails || fetchChapters) {
+            client.get(getMangaUrl(manga), Fetch.DOCUMENT).asJsoup()
+        } else {
+            null
+        }
+        return SMangaUpdate(
+            manga = {
+                if (fetchDetails && document != null) document.toSManga(manga.url) else manga
+            },
+            chapters = {
+                if (fetchChapters && document != null) document.toSChapters() else chapters
+            },
+        )
     }
+
+    private fun Document.infoValue(label: String): String? = select("main span.font-semibold")
+        .firstOrNull { it.text().trim() == "$label:" }
+        ?.parent()
+        ?.text()
+        ?.removePrefix("$label:")
+        ?.trim()
+        ?.takeIf { it.isNotEmpty() }
 
     override suspend fun getPageList(chapter: SChapter): List<Page> = client.get(getChapterUrl(chapter), Fetch.DOCUMENT).asJsoup()
         .select("main img[alt^=Page]")
@@ -120,6 +141,23 @@ abstract class LorangeTeam : KeiSource() {
         genres = select("span:containsOwn(Thể loại) + div a.tag-pill")
             .mapNotNull { it.textOrNull() }
             .distinct()
+        originalLanguage = comicTypeLanguage(infoValue("Loại truyện"))
+        if (genres.any { it in ADULT_GENRES }) contentRating = SManga.ContentRating.Adults
+        stats = SManga.Stats(views = infoValue("Lượt xem")?.parseCount())
+        rating = infoValue("Đánh giá")?.let { text ->
+            ratingRegex.find(text)?.groupValues?.let { values ->
+                val score = values[1].replace(',', '.').toDoubleOrNull()
+                val votes = values[2].parseCount()
+                if (score != null && score > 0 && (votes ?: 0) > 0) {
+                    SManga.Rating.of(score, 5, votes)
+                } else {
+                    null
+                }
+            }
+        }
+        extraInfo = listOfNotNull(
+            infoValue("Xuất bản")?.takeIf { it != "N/A" }?.let { SManga.ExtraInfo("Xuất bản", it) },
+        )
         status = when (selectFirst("span:containsOwn(Trạng thái) + span")?.text()?.lowercase()) {
             "ongoing" -> SManga.Status.ONGOING
             "completed" -> SManga.Status.COMPLETED
@@ -131,13 +169,19 @@ abstract class LorangeTeam : KeiSource() {
             .build()
     }
 
+    private val ratingRegex = Regex("""([0-9]+(?:[.,][0-9]+)?)\s*\(\s*([0-9.,]+)\s*bình chọn\)""")
+    private val ADULT_GENRES = setOf("Adult", "Smut", "18+", "19+", "Hentai")
+
     private fun Document.toSChapters(): List<SChapter> = select("section:has(h2:contains(Danh sách chương)) a[href*=/chuong/]").map { link ->
         SChapter.create().apply {
             setUrlWithoutDomain(link.absUrl("href"))
             name = link.selectFirst("span.font-semibold")!!.text()
+            number = chapterNumberRegex.find(name)?.groupValues?.get(1)?.toDoubleOrNull() ?: Double.NaN
             dateUpload = parseRelativeDate(link.selectFirst("span.text-xs")?.text())
         }
     }
+
+    private val chapterNumberRegex = Regex("""(?i)(?:chap|chương|chuong|chapter)\s*([0-9]+(?:\.[0-9]+)?)""")
 
     // The site only says how long ago a chapter came out, such as "1 year ago"
     private fun parseRelativeDate(text: String?): Long {
