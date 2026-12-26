@@ -14,6 +14,7 @@ import keiyoushi.source.model.SMangaUpdate
 import keiyoushi.utils.MarkdownDescription
 import keiyoushi.utils.asJsoup
 import keiyoushi.utils.attrOrNull
+import keiyoushi.utils.comicTypeLanguage
 import keiyoushi.utils.firstInstanceOrNull
 import keiyoushi.utils.parseCount
 import keiyoushi.utils.runWebView
@@ -21,6 +22,7 @@ import keiyoushi.utils.toJsonElement
 import kotlinx.serialization.json.JsonElement
 import okhttp3.HttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrl
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.OkHttpClient
 import org.jsoup.nodes.Document
 import org.jsoup.nodes.Element
@@ -130,21 +132,23 @@ abstract class Luvaholic : KeiSource() {
         return MangasPage(manga, hasNextPage)
     }
 
+    private val onclickUrlRegex = Regex("""location\.href='([^']+)'""")
+
     private fun mangaFromCard(element: Element): SManga? {
         val card = if (element.hasAttr("onclick")) element else element.selectFirst("[onclick]") ?: return null
         val onclick = card.attr("onclick")
-        val url = Regex("location\\.href='([^']+)'").find(onclick)?.groupValues?.get(1)
+        val url = onclickUrlRegex.find(onclick)?.groupValues?.get(1)
             ?: card.selectFirst("a[href]")?.absUrl("href")
             ?: return null
 
-        val title = card.selectFirst("h3")?.text()?.trim() ?: return null
+        val title = card.selectFirst("h3")?.text()?.takeIf(String::isNotEmpty) ?: return null
         val thumbnail = card.selectFirst("img")?.let(::thumbnailFromImg)
 
-        return SManga.create().apply {
-            setUrlWithoutDomain(url)
-            this.title = title
-            thumbnailUrl = thumbnail
-        }
+        return SManga(
+            url = url.toHttpUrlOrNull()?.encodedPath ?: url,
+            title = title,
+            thumbnailUrl = thumbnail,
+        )
     }
 
     private fun thumbnailFromImg(img: Element): String? {
@@ -172,8 +176,8 @@ abstract class Luvaholic : KeiSource() {
             document = fetchPage(mangaUrl.toHttpUrl())
         }
 
-        return mangaDetailsParse(document).apply {
-            setUrlWithoutDomain(mangaUrl)
+        return mangaDetailsParse(document, mangaUrl.toHttpUrl().encodedPath).apply {
+            initialized = true
         }
     }
 
@@ -194,7 +198,7 @@ abstract class Luvaholic : KeiSource() {
         return SMangaUpdate(
             manga = {
                 if (fetchDetails && document != null) {
-                    mangaDetailsParse(document).apply { setUrlWithoutDomain(manga.url) }
+                    mangaDetailsParse(document, manga.url)
                 } else {
                     manga
                 }
@@ -224,55 +228,67 @@ abstract class Luvaholic : KeiSource() {
 
     private val teamRegex = Regex("""dịch bởi\s+([^\n]+)""", RegexOption.IGNORE_CASE)
 
-    private fun mangaDetailsParse(document: Document): SManga = SManga.create().apply {
-        title = document.selectFirst("main h1")?.text()?.trim().orEmpty()
-        thumbnailUrl = document.selectFirst("main .ratio img.wp-post-image, main img.wp-post-image")
-            ?.let(::thumbnailFromImg)
-
+    private fun mangaDetailsParse(document: Document, url: String): SManga {
+        var authorName: String? = null
+        var artistName: String? = null
+        var statusValue: SManga.Status = SManga.Status.UNKNOWN
         var views: Long? = null
         var chapterCount: String? = null
         document.select("main .row.g-3 > [class*=col-]").forEach { block ->
-            val label = block.selectFirst(".small")?.text()?.trim().orEmpty()
-            val value = block.selectFirst("a, strong")?.text()?.trim().orEmpty()
+            val label = block.selectFirst(".small")?.text().orEmpty()
+            val value = block.selectFirst("a, strong")?.text().orEmpty()
             when {
-                label.contains("Tác giả", true) -> author = value
-                label.contains("Họa sĩ", true) || label.contains("Artist", true) -> artist = value
-                label.contains("Tình trạng", true) -> status = parseStatus(value)
+                label.contains("Tác giả", true) -> authorName = value
+                label.contains("Họa sĩ", true) || label.contains("Artist", true) -> artistName = value
+                label.contains("Tình trạng", true) -> statusValue = parseStatus(value)
                 label.contains("Lượt xem", true) -> views = value.parseCount()
                 label.contains("Số chương", true) -> chapterCount = value.takeIf { it.isNotEmpty() }
             }
         }
 
-        stats = SManga.Stats(views = views)
-        extraInfo = listOfNotNull(
-            chapterCount?.let { SManga.ExtraInfo("Số chương", it) },
-            scanlatorsFrom(document).takeIf { it.isNotEmpty() }
-                ?.let { SManga.ExtraInfo("Nhóm dịch", it) },
-        )
-
-        genres = document.select("main a.badge[href*=\"/category/\"]")
-            .map { it.text().trim() }
+        val genres = document.select("main a.badge[href*=\"/category/\"]")
+            .map { it.text() }
             .filter { it.isNotEmpty() }
-        if (genres.any { it in adultGenres }) contentRating = SManga.ContentRating.Adults
-
-        val ratingScore = document.selectFirst(".rating-val")?.text()?.trim()?.replace(',', '.')?.toDoubleOrNull()
+        val ratingScore = document.selectFirst(".rating-val")?.text()?.replace(',', '.')?.toDoubleOrNull()
         val ratingVotes = document.selectFirst(".rating-count")?.text()?.parseCount()
-        if (ratingScore != null && ratingScore > 0 && (ratingVotes ?: 0) > 0) {
-            rating = SManga.Rating.of(ratingScore, 5, ratingVotes)
+        val rating = if (ratingScore != null && ratingScore > 0 && (ratingVotes ?: 0) > 0) {
+            SManga.Rating.of(ratingScore, 5, ratingVotes)
+        } else {
+            null
         }
 
         val descContainer = document.selectFirst("main h3:contains(Tóm tắt nội dung) + div")
         val descriptionText = descContainer?.let { container ->
             val paragraphs = container.select("p")
             if (paragraphs.isNotEmpty()) {
-                paragraphs.joinToString("\n\n") { it.text().trim() }
+                paragraphs.joinToString("\n\n") { it.text() }
             } else {
-                container.text().trim()
+                container.text()
             }
         }
-        description = MarkdownDescription.Builder()
-            .description(descriptionText)
-            .build()
+
+        return SManga(
+            url = url,
+            title = document.selectFirst("main h1")!!.text(),
+            thumbnailUrl = document.selectFirst("main .ratio img.wp-post-image, main img.wp-post-image")
+                ?.let(::thumbnailFromImg),
+            author = authorName,
+            artist = artistName,
+            genres = genres,
+            originalLanguage = genres.firstNotNullOfOrNull { comicTypeLanguage(it) },
+            contentRating = if (genres.any { it in adultGenres }) SManga.ContentRating.Adults else null,
+            status = statusValue,
+            description = MarkdownDescription.Builder()
+                .description(descriptionText)
+                .build(),
+            rating = rating,
+            stats = SManga.Stats(views = views),
+            extraInfo = listOfNotNull(
+                chapterCount?.let { SManga.ExtraInfo("Số chương", it) },
+                scanlatorsFrom(document).takeIf { it.isNotEmpty() }
+                    ?.let { SManga.ExtraInfo("Nhóm dịch", it) },
+            ),
+        )
     }
 
     private val adultGenres = setOf("18+", "Adult", "Smut", "Hentai", "NSFW")
@@ -287,12 +303,12 @@ abstract class Luvaholic : KeiSource() {
     }
 
     private fun chapterListParse(document: Document, scanlators: List<String>): List<SChapter> = document.select("#chapter-list-container a.chap-item").map { element ->
-        SChapter.create().apply {
-            setUrlWithoutDomain(element.absUrl("href"))
-            name = element.selectFirst("span")?.text()?.trim()
-                ?: element.text().trim()
-            this.scanlators = scanlators
-        }
+        val href = element.absUrl("href")
+        SChapter(
+            url = href.toHttpUrlOrNull()?.encodedPath ?: href,
+            name = element.selectFirst("span")?.text() ?: element.text(),
+            scanlators = scanlators,
+        )
     }.reversed()
 
     // =============================== Pages ================================
@@ -316,7 +332,7 @@ abstract class Luvaholic : KeiSource() {
         val document = fetchPage(baseUrl.toHttpUrl())
         val genres = document.select(".dropdown-mega .dropdown-menu a[href*=\"/category/\"]")
             .mapNotNull { a ->
-                val name = a.text().trim()
+                val name = a.text()
                 val slug = a.absUrl("href")
                     .toHttpUrl()
                     .pathSegments
