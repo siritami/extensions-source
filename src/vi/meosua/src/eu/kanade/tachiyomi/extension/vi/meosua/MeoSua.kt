@@ -11,7 +11,9 @@ import keiyoushi.source.model.Page
 import keiyoushi.source.model.SChapter
 import keiyoushi.source.model.SManga
 import keiyoushi.source.model.SMangaUpdate
+import keiyoushi.utils.MarkdownDescription
 import keiyoushi.utils.asJsoup
+import keiyoushi.utils.comicTypeLanguage
 import keiyoushi.utils.firstInstanceOrNull
 import keiyoushi.utils.parseAs
 import keiyoushi.utils.toJsonElement
@@ -116,14 +118,69 @@ abstract class MeoSua : KeiSource() {
             ?.let(::parseStatus)
             ?: SManga.Status.UNKNOWN
         genres = document.select(".tab-story a[href*=\"/the-loai/\"]")
-            .map { it.text() }
-        description = document.selectFirst(".tab-story .hide-long-text p")
-            ?.text()
-            ?.ifEmpty {
-                document.selectFirst(".tab-story h3:contains(Tóm tắt) + p")
-                    ?.text()
+            .map { it.text().trim() }
+            .filter { it.isNotEmpty() }
+            .distinct()
+        originalLanguage = genres.firstNotNullOfOrNull { comicTypeLanguage(it) }
+        if (genres.any { it in adultGenres }) contentRating = SManga.ContentRating.Adults
+        val infoBlock = document.select("div.uk-margin-small-top")
+            .firstOrNull { it.text().contains("Tên khác") || it.selectFirst("a[href*=/nhom/]") != null }
+        val infoText = infoBlock?.text().orEmpty()
+        altTitles = altTitleRegex.find(infoText)?.groupValues?.get(1)
+            ?.split(',', '|')
+            ?.map { it.trim() }
+            ?.filter { it.isNotEmpty() && !it.equals(title, ignoreCase = true) }
+            ?.distinct()
+            .orEmpty()
+        val scanlators = infoBlock?.select("a[href*=/nhom/]")
+            ?.mapNotNull { it.text().trim().takeIf(String::isNotEmpty) }
+            ?.distinct()
+            .orEmpty()
+        extraInfo = listOfNotNull(
+            scanlators.takeIf { it.isNotEmpty() }?.let { SManga.ExtraInfo("Nhóm dịch", it) },
+        )
+        val metaText = document.selectFirst(".uk-text-secondary")?.text().orEmpty()
+        stats = SManga.Stats(views = parseCompactNumber(metaText))
+        chapterCountRegex.find(metaText)?.groupValues?.get(1)?.let { count ->
+            extraInfo = extraInfo + SManga.ExtraInfo("Số chương", count)
+        }
+        val voteText = document.selectFirst("#vote-desc")?.text().orEmpty()
+        voteRegex.find(voteText)?.groupValues?.let { values ->
+            val score = values[1].replace(',', '.').toDoubleOrNull()
+            val votes = values[2].replace(".", "").toIntOrNull()
+            if (score != null && score > 0 && (votes ?: 0) > 0) {
+                rating = SManga.Rating.of(score, 5, votes)
             }
+        }
+        description = MarkdownDescription.Builder()
+            .description(
+                document.selectFirst(".tab-story .hide-long-text p")
+                    ?.text()
+                    ?.ifEmpty {
+                        document.selectFirst(".tab-story h3:contains(Tóm tắt) + p")
+                            ?.text()
+                    },
+            )
+            .build()
     }
+
+    private fun parseCompactNumber(text: String): Long? {
+        val match = compactNumberRegex.find(text) ?: return null
+        val value = match.groupValues[1].replace(',', '.').toDoubleOrNull() ?: return null
+        val multiplier = when (match.groupValues[2].uppercase()) {
+            "N", "K" -> 1_000.0
+            "M" -> 1_000_000.0
+            "B" -> 1_000_000_000.0
+            else -> 1.0
+        }
+        return (value * multiplier).toLong()
+    }
+
+    private val compactNumberRegex = Regex("""([0-9]+(?:[.,][0-9]+)?)\s*(N|K|M|B)\b""")
+    private val chapterCountRegex = Regex("""([0-9.,]+)\s*Chương""", RegexOption.IGNORE_CASE)
+    private val voteRegex = Regex("""([0-9]+(?:[.,][0-9]+)?)\s*\(\s*([0-9.,]+)\s*đánh giá\)""")
+    private val altTitleRegex = Regex("""Tên khác:\s*(.*?)\s*(?:Nhóm dịch:|$)""")
+    private val adultGenres = setOf("18+", "Adult", "Smut", "Hentai", "NSFW")
 
     override suspend fun getMangaByUrl(url: HttpUrl): SManga? {
         if (url.host != baseUrl.toHttpUrl().host) return null
@@ -151,11 +208,19 @@ abstract class MeoSua : KeiSource() {
         fetchDetails: Boolean,
         fetchChapters: Boolean,
     ): SMangaUpdate {
-        val document = client.get(getMangaUrl(manga), Fetch.DOCUMENT).asJsoup()
+        val document = if (fetchDetails || fetchChapters) {
+            client.get(getMangaUrl(manga), Fetch.DOCUMENT).asJsoup()
+        } else {
+            null
+        }
 
         return SMangaUpdate(
-            manga = parseMangaDetails(document, manga),
-            chapters = if (fetchChapters) fetchChapters(manga, document) else chapters,
+            manga = {
+                if (fetchDetails && document != null) parseMangaDetails(document, manga) else manga
+            },
+            chapters = {
+                if (fetchChapters && document != null) fetchChapters(manga, document) else chapters
+            },
         )
     }
 
@@ -206,10 +271,14 @@ abstract class MeoSua : KeiSource() {
 
         return SChapter.create().apply {
             setUrlWithoutDomain(chapterUrl)
-            name = if (isLocked) "🔒 $chapterName" else chapterName
+            name = chapterName
+            number = chapterNumberRegex.find(chapterName)?.groupValues?.get(1)?.toDoubleOrNull() ?: Double.NaN
+            if (isLocked) contentAccess = SChapter.ContentAccess.Locked
             dateUpload = parseDate(chapterDate)
         }
     }
+
+    private val chapterNumberRegex = Regex("""(?i)chap\s*([0-9]+(?:\.[0-9]+)?)""")
 
     private fun parseDate(date: String?): Long {
         if (date == null) return 0L
