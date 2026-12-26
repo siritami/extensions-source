@@ -13,7 +13,9 @@ import keiyoushi.source.model.SChapter
 import keiyoushi.source.model.SManga
 import keiyoushi.source.model.SMangaUpdate
 import keiyoushi.utils.asJsoup
+import keiyoushi.utils.comicTypeLanguage
 import keiyoushi.utils.parseAs
+import keiyoushi.utils.parseCount
 import keiyoushi.utils.toJsonElement
 import kotlinx.serialization.json.JsonElement
 import okhttp3.HttpUrl
@@ -152,10 +154,18 @@ abstract class HentaiVNx : KeiSource() {
         fetchDetails: Boolean,
         fetchChapters: Boolean,
     ): SMangaUpdate {
-        val document = client.get("$baseUrl${manga.url}", Fetch.DOCUMENT).asJsoup()
+        val document = if (fetchDetails || fetchChapters) {
+            client.get("$baseUrl${manga.url}", Fetch.DOCUMENT).asJsoup()
+        } else {
+            null
+        }
         return SMangaUpdate(
-            manga = mangaDetailsParse(document, manga),
-            chapters = chapterListParse(document),
+            manga = {
+                if (fetchDetails && document != null) mangaDetailsParse(document, manga) else manga
+            },
+            chapters = {
+                if (fetchChapters && document != null) chapterListParse(document) else chapters
+            },
         )
     }
 
@@ -164,7 +174,22 @@ abstract class HentaiVNx : KeiSource() {
         title = document.selectFirst("h1.title-detail")!!.text()
         author = document.selectFirst("li.author .col-xs-8")?.text()
         description = document.select(".detail-content").joinToString { it.wholeText().trim() }
-        genres = document.select("li.kind .col-xs-8 a").map { it.text() }
+        genres = document.select("li.kind .col-xs-8 a").map { it.text().trim() }
+            .filter { it.isNotEmpty() }
+            .distinct()
+        originalLanguage = genres.firstNotNullOfOrNull { comicTypeLanguage(it) }
+        contentRating = SManga.ContentRating.Adults
+        stats = SManga.Stats(
+            views = document.selectFirst("li.row:has(p.name:contains(Lượt xem)) p.col-xs-8")?.text()?.parseCount(),
+            followers = document.selectFirst(".follow span b")?.text()?.parseCount(),
+        )
+        val ratingText = document.select("div.mrb10")
+            .firstOrNull { it.text().contains("Xếp hạng:") }
+            ?.text()
+            .orEmpty()
+        rating = ratingRegex.find(ratingText)?.groupValues?.let { values ->
+            SManga.Rating.of(values[1].replace(',', '.').toDoubleOrNull(), 5, values[2].parseCount())
+        }
         thumbnailUrl = document.selectFirst(".detail-info .col-image img")?.let(::imageElement)
 
         val statusText = document.selectFirst("li.status .col-xs-8")?.text()?.lowercase()
@@ -183,9 +208,13 @@ abstract class HentaiVNx : KeiSource() {
             val link = element.selectFirst("div.chapter a")!!
             setUrlWithoutDomain(link.absUrl("href"))
             name = link.text()
+            number = chapterNumberRegex.find(name)?.groupValues?.get(1)?.toDoubleOrNull() ?: Double.NaN
             dateUpload = element.selectFirst("div.col-xs-4")?.text().toDate()
         }
     }
+
+    private val chapterNumberRegex = Regex("""(?i)(?:chap|chương|chuong|chapter)\s*([0-9]+(?:\.[0-9]+)?)""")
+    private val ratingRegex = Regex("""Xếp hạng:\s*([0-9]+(?:[.,][0-9]+)?)\s*/\s*5\s*-\s*([0-9.,]+)""")
 
     private fun String?.toDate(): Long {
         this ?: return 0L
