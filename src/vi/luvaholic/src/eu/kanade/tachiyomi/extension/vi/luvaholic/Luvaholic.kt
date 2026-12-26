@@ -11,9 +11,11 @@ import keiyoushi.source.model.Page
 import keiyoushi.source.model.SChapter
 import keiyoushi.source.model.SManga
 import keiyoushi.source.model.SMangaUpdate
+import keiyoushi.utils.MarkdownDescription
 import keiyoushi.utils.asJsoup
 import keiyoushi.utils.attrOrNull
 import keiyoushi.utils.firstInstanceOrNull
+import keiyoushi.utils.parseCount
 import keiyoushi.utils.runWebView
 import keiyoushi.utils.toJsonElement
 import kotlinx.serialization.json.JsonElement
@@ -183,19 +185,52 @@ abstract class Luvaholic : KeiSource() {
         fetchDetails: Boolean,
         fetchChapters: Boolean,
     ): SMangaUpdate {
-        val document = fetchPage(getMangaUrl(manga).toHttpUrl())
+        val document = if (fetchDetails || fetchChapters) {
+            fetchPage(getMangaUrl(manga).toHttpUrl())
+        } else {
+            null
+        }
 
         return SMangaUpdate(
-            mangaDetailsParse(document).apply { setUrlWithoutDomain(manga.url) },
-            chapterListParse(document),
+            manga = {
+                if (fetchDetails && document != null) {
+                    mangaDetailsParse(document).apply { setUrlWithoutDomain(manga.url) }
+                } else {
+                    manga
+                }
+            },
+            chapters = {
+                if (fetchChapters && document != null) {
+                    chapterListParse(document, scanlatorsFrom(document))
+                } else {
+                    chapters
+                }
+            },
         )
     }
+
+    private fun scanlatorsFrom(document: Document): List<String> {
+        val text = document.selectFirst("main h3:contains(Tóm tắt nội dung) + div")
+            ?.wholeText()
+            ?: return emptyList()
+        val match = teamRegex.find(text) ?: return emptyList()
+        return match.groupValues[1].split('\n')
+            .firstOrNull()
+            ?.trim()
+            ?.takeIf { it.isNotEmpty() }
+            ?.let(::listOf)
+            .orEmpty()
+    }
+
+    private val teamRegex = Regex("""dịch bởi\s+([^\n]+)""", RegexOption.IGNORE_CASE)
 
     private fun mangaDetailsParse(document: Document): SManga = SManga.create().apply {
         title = document.selectFirst("main h1")?.text()?.trim().orEmpty()
         thumbnailUrl = document.selectFirst("main .ratio img.wp-post-image, main img.wp-post-image")
             ?.let(::thumbnailFromImg)
 
+        var views: Long? = null
+        var chapterCount: String? = null
         document.select("main .row.g-3 > [class*=col-]").forEach { block ->
             val label = block.selectFirst(".small")?.text()?.trim().orEmpty()
             val value = block.selectFirst("a, strong")?.text()?.trim().orEmpty()
@@ -203,14 +238,31 @@ abstract class Luvaholic : KeiSource() {
                 label.contains("Tác giả", true) -> author = value
                 label.contains("Họa sĩ", true) || label.contains("Artist", true) -> artist = value
                 label.contains("Tình trạng", true) -> status = parseStatus(value)
+                label.contains("Lượt xem", true) -> views = value.parseCount()
+                label.contains("Số chương", true) -> chapterCount = value.takeIf { it.isNotEmpty() }
             }
         }
 
+        stats = SManga.Stats(views = views)
+        extraInfo = listOfNotNull(
+            chapterCount?.let { SManga.ExtraInfo("Số chương", it) },
+            scanlatorsFrom(document).takeIf { it.isNotEmpty() }
+                ?.let { SManga.ExtraInfo("Nhóm dịch", it) },
+        )
+
         genres = document.select("main a.badge[href*=\"/category/\"]")
-            .map { it.text() }
+            .map { it.text().trim() }
+            .filter { it.isNotEmpty() }
+        if (genres.any { it in adultGenres }) contentRating = SManga.ContentRating.Adults
+
+        val ratingScore = document.selectFirst(".rating-val")?.text()?.trim()?.replace(',', '.')?.toDoubleOrNull()
+        val ratingVotes = document.selectFirst(".rating-count")?.text()?.parseCount()
+        if (ratingScore != null && ratingScore > 0 && (ratingVotes ?: 0) > 0) {
+            rating = SManga.Rating.of(ratingScore, 5, ratingVotes)
+        }
 
         val descContainer = document.selectFirst("main h3:contains(Tóm tắt nội dung) + div")
-        description = descContainer?.let { container ->
+        val descriptionText = descContainer?.let { container ->
             val paragraphs = container.select("p")
             if (paragraphs.isNotEmpty()) {
                 paragraphs.joinToString("\n\n") { it.text().trim() }
@@ -218,7 +270,12 @@ abstract class Luvaholic : KeiSource() {
                 container.text().trim()
             }
         }
+        description = MarkdownDescription.Builder()
+            .description(descriptionText)
+            .build()
     }
+
+    private val adultGenres = setOf("18+", "Adult", "Smut", "Hentai", "NSFW")
 
     private fun parseStatus(value: String): SManga.Status = when {
         value.contains("Hoàn thành", true) -> SManga.Status.COMPLETED
@@ -229,11 +286,12 @@ abstract class Luvaholic : KeiSource() {
         else -> SManga.Status.UNKNOWN
     }
 
-    private fun chapterListParse(document: Document): List<SChapter> = document.select("#chapter-list-container a.chap-item").map { element ->
+    private fun chapterListParse(document: Document, scanlators: List<String>): List<SChapter> = document.select("#chapter-list-container a.chap-item").map { element ->
         SChapter.create().apply {
             setUrlWithoutDomain(element.absUrl("href"))
             name = element.selectFirst("span")?.text()?.trim()
                 ?: element.text().trim()
+            this.scanlators = scanlators
         }
     }.reversed()
 
