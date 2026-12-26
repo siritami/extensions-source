@@ -10,7 +10,6 @@ keiyoushi {
     contentWarning = ContentWarning.MIXED
 
     source {
-        name = "KhoTruyen"
         lang = "vi"
         baseUrl {
             custom("https://khotruyen.site")
