@@ -21,6 +21,7 @@ import keiyoushi.utils.toJsonElement
 import kotlinx.serialization.json.JsonElement
 import okhttp3.HttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrl
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import org.jsoup.nodes.Document
 import org.jsoup.nodes.Element
 import kotlin.time.Clock
@@ -69,8 +70,9 @@ abstract class LorangeTeam : KeiSource() {
     override suspend fun getMangaByUrl(url: HttpUrl): SManga? {
         val segments = url.pathSegments.filter { it.isNotEmpty() }
         if (!url.isSiteUrl() || segments.size < 2 || segments[0] != "truyen") return null
-        val manga = SManga.create().apply { this.url = "/truyen/${segments[1]}" }
-        return getMangaUpdate(manga, emptyList(), fetchDetails = true, fetchChapters = false).manga()
+        val mangaUrl = "/truyen/${segments[1]}"
+        val document = client.get("$baseUrl$mangaUrl", Fetch.DOCUMENT).asJsoup()
+        return document.toSManga(mangaUrl).apply { initialized = true }
     }
 
     override suspend fun getMangaUpdate(
@@ -95,7 +97,7 @@ abstract class LorangeTeam : KeiSource() {
     }
 
     private fun Document.infoValue(label: String): String? = select("main span.font-semibold")
-        .firstOrNull { it.text().trim() == "$label:" }
+        .firstOrNull { it.text() == "$label:" }
         ?.parent()
         ?.text()
         ?.removePrefix("$label:")
@@ -127,24 +129,18 @@ abstract class LorangeTeam : KeiSource() {
     // Novels are text, with no chapters on the site
     private fun Element.toSManga(): SManga? {
         if (selectFirst("h3 + p")?.text() == "novel") return null
-        return SManga.create().apply {
-            setUrlWithoutDomain(absUrl("href"))
-            title = selectFirst("h3")!!.text()
-            thumbnailUrl = selectFirst("img")?.absUrl("src")
-        }
+        return SManga(
+            url = absUrl("href").toHttpUrlOrNull()?.encodedPath ?: absUrl("href"),
+            title = selectFirst("h3")!!.text(),
+            thumbnailUrl = selectFirst("img")?.absUrl("src"),
+        )
     }
 
-    private fun Document.toSManga(mangaUrl: String) = SManga.create().apply {
-        url = mangaUrl
-        title = selectFirst("main h1")!!.text()
-        thumbnailUrl = selectFirst("main img")?.absUrl("src")
-        genres = select("span:containsOwn(Thể loại) + div a.tag-pill")
+    private fun Document.toSManga(mangaUrl: String): SManga {
+        val genres = select("span:containsOwn(Thể loại) + div a.tag-pill")
             .mapNotNull { it.textOrNull() }
             .distinct()
-        originalLanguage = comicTypeLanguage(infoValue("Loại truyện"))
-        if (genres.any { it in adultGenres }) contentRating = SManga.ContentRating.Adults
-        stats = SManga.Stats(views = infoValue("Lượt xem")?.parseCount())
-        rating = infoValue("Đánh giá")?.let { text ->
+        val rating = infoValue("Đánh giá")?.let { text ->
             ratingRegex.find(text)?.groupValues?.let { values ->
                 val score = values[1].replace(',', '.').toDoubleOrNull()
                 val votes = values[2].parseCount()
@@ -155,30 +151,41 @@ abstract class LorangeTeam : KeiSource() {
                 }
             }
         }
-        extraInfo = listOfNotNull(
-            infoValue("Xuất bản")?.takeIf { it != "N/A" }?.let { SManga.ExtraInfo("Xuất bản", it) },
+        return SManga(
+            url = mangaUrl,
+            title = selectFirst("main h1")!!.text(),
+            thumbnailUrl = selectFirst("main img")?.absUrl("src"),
+            genres = genres,
+            originalLanguage = comicTypeLanguage(infoValue("Loại truyện")),
+            contentRating = if (genres.any { it in adultGenres }) SManga.ContentRating.Adults else null,
+            stats = SManga.Stats(views = infoValue("Lượt xem")?.parseCount()),
+            rating = rating,
+            extraInfo = listOfNotNull(
+                infoValue("Xuất bản")?.takeIf { it != "N/A" }?.let { SManga.ExtraInfo("Xuất bản", it) },
+            ),
+            status = when (selectFirst("span:containsOwn(Trạng thái) + span")?.text()?.lowercase()) {
+                "ongoing" -> SManga.Status.ONGOING
+                "completed" -> SManga.Status.COMPLETED
+                "hiatus" -> SManga.Status.ON_HIATUS
+                else -> SManga.Status.UNKNOWN
+            },
+            description = MarkdownDescription.Builder()
+                .description(selectFirst("section:has(h2:contains(Nội dung)) > p"))
+                .build(),
         )
-        status = when (selectFirst("span:containsOwn(Trạng thái) + span")?.text()?.lowercase()) {
-            "ongoing" -> SManga.Status.ONGOING
-            "completed" -> SManga.Status.COMPLETED
-            "hiatus" -> SManga.Status.ON_HIATUS
-            else -> SManga.Status.UNKNOWN
-        }
-        description = MarkdownDescription.Builder()
-            .description(selectFirst("section:has(h2:contains(Nội dung)) > p"))
-            .build()
     }
 
     private val ratingRegex = Regex("""([0-9]+(?:[.,][0-9]+)?)\s*\(\s*([0-9.,]+)\s*bình chọn\)""")
     private val adultGenres = setOf("Adult", "Smut", "18+", "19+", "Hentai")
 
     private fun Document.toSChapters(): List<SChapter> = select("section:has(h2:contains(Danh sách chương)) a[href*=/chuong/]").map { link ->
-        SChapter.create().apply {
-            setUrlWithoutDomain(link.absUrl("href"))
-            name = link.selectFirst("span.font-semibold")!!.text()
-            number = chapterNumberRegex.find(name)?.groupValues?.get(1)?.toDoubleOrNull() ?: Double.NaN
-            dateUpload = parseRelativeDate(link.selectFirst("span.text-xs")?.text())
-        }
+        val chapterName = link.selectFirst("span.font-semibold")!!.text()
+        SChapter(
+            url = link.absUrl("href").toHttpUrlOrNull()?.encodedPath ?: link.absUrl("href"),
+            name = chapterName,
+            number = chapterNumberRegex.find(chapterName)?.groupValues?.get(1)?.toDoubleOrNull() ?: Double.NaN,
+            dateUpload = parseRelativeDate(link.selectFirst("span.text-xs")?.text()),
+        )
     }
 
     private val chapterNumberRegex = Regex("""(?i)(?:chap|chương|chuong|chapter)\s*([0-9]+(?:\.[0-9]+)?)""")
