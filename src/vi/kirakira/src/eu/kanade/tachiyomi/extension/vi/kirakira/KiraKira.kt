@@ -105,10 +105,7 @@ abstract class KiraKira :
             "comics", "chapters" -> url.pathSegments.getOrNull(1)
             else -> null
         } ?: return null
-        val manga = SManga.create().apply {
-            title = slug
-            setUrlWithoutDomain("/comics/$slug")
-        }
+        val manga = SManga(url = "/comics/$slug", title = slug)
         return getMangaUpdate(manga, emptyList(), true, false).manga()
     }
 
@@ -122,36 +119,36 @@ abstract class KiraKira :
         fetchDetails: Boolean,
         fetchChapters: Boolean,
     ): SMangaUpdate {
-        if (!fetchDetails && !fetchChapters) return SMangaUpdate(manga = manga, chapters = chapters)
         val slug = extractComicSlug(manga.url) ?: throw Exception("Không tìm thấy mã truyện")
         val payload = client.get("$apiUrl/comics/$slug", apiHeaders, Fetch.XHR).parseAs<ComicDetailsDto>()
 
         val updatedManga = if (fetchDetails) {
-            SManga.create().apply {
-                setUrlWithoutDomain("/comics/$slug")
-                title = payload.title
-                thumbnailUrl = payload.thumbnail?.ifBlank { null } ?: payload.bannerImageUrl?.ifBlank { null }
-                banner = payload.bannerImageUrl?.ifBlank { null }
-                author = payload.authors
-                status = parseStatus(payload.status)
-                genres = payload.genres.mapNotNull { it.name }
-                originalLanguage = comicTypeLanguage(payload.type) ?: genres.firstNotNullOfOrNull { comicTypeLanguage(it) }
-                description = MarkdownDescription.Builder()
-                    .description(payload.description)
-                    .build()
+            val genres = payload.genres.mapNotNull { it.name }
+            SManga(
+                url = "/comics/$slug",
+                title = payload.title,
                 altTitles = payload.otherNames
                     .map { it.trim() }
                     .filter { it.isNotEmpty() && !it.equals(payload.title.trim(), ignoreCase = true) }
-                    .distinct()
+                    .distinct(),
+                thumbnailUrl = payload.thumbnail?.ifBlank { null } ?: payload.bannerImageUrl?.ifBlank { null },
+                banner = payload.bannerImageUrl?.ifBlank { null },
+                author = payload.authors,
+                genres = genres,
+                originalLanguage = comicTypeLanguage(payload.type) ?: genres.firstNotNullOfOrNull { comicTypeLanguage(it) },
+                status = parseStatus(payload.status),
+                description = MarkdownDescription.Builder()
+                    .description(payload.description)
+                    .build(),
                 stats = SManga.Stats(
                     views = payload.totalViews,
                     followers = payload.followers?.parseCount(),
-                )
+                ),
                 extraInfo = listOfNotNull(
                     payload.translatorNames().takeIf { it.isNotEmpty() }
                         ?.let { SManga.ExtraInfo("Nhóm dịch", it) },
-                )
-            }
+                ),
+            )
         } else {
             manga
         }
@@ -170,7 +167,8 @@ abstract class KiraKira :
         else -> SManga.Status.UNKNOWN
     }
 
-    private fun extractComicSlug(url: String): String? = comicSlugRegex.find(url)?.groupValues?.getOrNull(1) ?: url.substringBefore('/').takeIf { it.isNotBlank() }
+    private fun extractComicSlug(storedUrl: String): String? = comicSlugRegex.find(storedUrl)?.groupValues?.getOrNull(1)
+        ?: storedUrl.split('/').firstOrNull { it.isNotBlank() }
 
     private fun parseChapters(payload: ComicDetailsDto, slug: String): List<SChapter> {
         val autoUnlock = isAutoUnlockEnabled
@@ -184,25 +182,28 @@ abstract class KiraKira :
             val unlockDate = chapter.unlockAt?.let(::formatUnlockDate)
             val chapterDate = chapter.unlockAt?.let(::parseDate) ?: 0L
 
-            SChapter.create().apply {
-                name = chapterTitle
-                number = chapterNumberRegex.find(chapterTitle)?.groupValues?.get(1)?.toDoubleOrNull() ?: Double.NaN
-                this.scanlators = scanlators
-                stats = SChapter.Stats(views = chapter.views)
-                if (isLocked && !autoUnlock) {
-                    contentAccess = unlockInstant?.let { SChapter.ContentAccess.Scheduled(it) }
-                        ?: SChapter.ContentAccess.Locked
-                    note = unlockDate?.let { "Mở khóa: $it" }
+            val locked = isLocked && !autoUnlock
+            val chapterUrl = buildString {
+                append("/chapters/$slug/$chapterId")
+                if (locked) {
+                    append("?is_locked=1")
                 }
-                val chapterUrl = buildString {
-                    append("/chapters/$slug/$chapterId")
-                    if (isLocked && !autoUnlock) {
-                        append("?is_locked=1")
-                    }
-                }
-                setUrlWithoutDomain(chapterUrl)
-                dateUpload = chapterDate
             }
+            SChapter(
+                url = chapterUrl,
+                name = chapterTitle,
+                number = chapterNumberRegex.find(chapterTitle)?.groupValues?.get(1)?.toDoubleOrNull() ?: Double.NaN,
+                scanlators = scanlators,
+                dateUpload = chapterDate,
+                contentAccess = if (locked) {
+                    unlockInstant?.let { SChapter.ContentAccess.Scheduled(it) }
+                        ?: SChapter.ContentAccess.Locked
+                } else {
+                    SChapter.ContentAccess.Open
+                },
+                note = if (locked) unlockDate?.let { "Mở khóa: $it" } else null,
+                stats = SChapter.Stats(views = chapter.views),
+            )
         }
     }
 
@@ -237,7 +238,13 @@ abstract class KiraKira :
                 response.close()
                 return buildPageListFromPattern(chapterInfo.first, chapterInfo.second)
             }
-            val error = runCatching { response.parseAs<ApiErrorDto>() }.getOrNull()
+            val error = response.use {
+                if (it.body.contentType()?.subtype?.contains("json") == true) {
+                    it.parseAs<ApiErrorDto>()
+                } else {
+                    null
+                }
+            }
             throw Exception(error?.message ?: "Không thể tải dữ liệu chương")
         }
 
