@@ -165,10 +165,9 @@ abstract class YuriLand : KeiSource() {
         )
     }
 
-    private fun Document.metaValue(label: String): String? =
-        select("dl.meta-rows > div").firstOrNull { it.selectFirst("dt")?.text() == label }
-            ?.selectFirst("dd")
-            ?.textOrNull()
+    private fun Document.metaValue(label: String): String? = select("dl.meta-rows > div").firstOrNull { it.selectFirst("dt")?.text() == label }
+        ?.selectFirst("dd")
+        ?.textOrNull()
 
     private fun parseChapterList(document: Document, mangaSlug: String): List<SChapter> = document.select("ul#chapter-list a.listrow")
         .mapNotNull { link ->
