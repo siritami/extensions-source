@@ -1,8 +1,5 @@
 # General Extension Development Notes
 
-[CONTRIBUTING.md](CONTRIBUTING.md) is the source of truth for this repository. These notes add
-detail and site-specific patterns; where they disagree, CONTRIBUTING wins.
-
 ## Source Class Organization
 
 Group the source's members by the app's call flow, in the order Popular → Latest → Search → Details → Chapters → Pages → Filters → Utilities. Keep related members together and put each private helper right after the method that calls it. The style is taken from `src/vi/ariverse`:
