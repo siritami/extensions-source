@@ -16,6 +16,7 @@ import keiyoushi.utils.asJsoup
 import keiyoushi.utils.attrOrNull
 import keiyoushi.utils.firstInstanceOrNull
 import keiyoushi.utils.parseAs
+import keiyoushi.utils.parseCount
 import keiyoushi.utils.textOrNull
 import keiyoushi.utils.toJsonElement
 import keiyoushi.utils.toMarkdown
@@ -144,9 +145,16 @@ abstract class FapManga : KeiSource() {
         fetchDetails: Boolean,
         fetchChapters: Boolean,
     ): SMangaUpdate {
-        val document = fetchMangaDocument(manga.url)
+        val document = if (fetchDetails || fetchChapters) fetchMangaDocument(manga.url) else null
 
-        return SMangaUpdate(document.toMangaDetails(manga.url), document.toChapterList())
+        return SMangaUpdate(
+            manga = {
+                if (fetchDetails && document != null) document.toMangaDetails(manga.url) else manga
+            },
+            chapters = {
+                if (fetchChapters && document != null) document.toChapterList() else chapters
+            },
+        )
     }
 
     private suspend fun fetchMangaDocument(slug: String): Document = client.get("$baseUrl/truyen-hentai/$slug", Fetch.DOCUMENT).asJsoup()
@@ -157,14 +165,30 @@ abstract class FapManga : KeiSource() {
         thumbnailUrl = selectFirst(".manga-hero-cover img")?.attrOrNull("abs:src")?.withoutQuery(),
         description = selectFirst(".manga-hero-desc")?.toMarkdown(),
         genres = select(".manga-hero-tags a").map { it.text() },
+        stats = SManga.Stats(views = heroStat("Lượt xem")),
+        extraInfo = listOfNotNull(
+            heroStat("Chương")?.let { SManga.ExtraInfo("Số chương", it.toString()) },
+        ),
+        contentRating = SManga.ContentRating.Adults,
     )
+
+    private fun Document.heroStat(label: String): Long? = select(".manga-hero-stats span")
+        .firstOrNull { it.text().contains(label) }
+        ?.selectFirst("strong")
+        ?.text()
+        ?.parseCount()
 
     private fun Document.toChapterList(): List<SChapter> = select("#chapterList .chapter-list-item").mapNotNull { element ->
         val href = element.absUrl("href").takeIf { it.isNotBlank() } ?: return@mapNotNull null
         val name = element.selectFirst(".chapter-list-title")?.textOrNull() ?: return@mapNotNull null
 
-        SChapter(url = href.toHttpUrl().encodedPath, name = if (name == "Đọc ngay") "Oneshot" else name)
+        SChapter(url = href.toHttpUrl().encodedPath, name = if (name == "Đọc ngay") "Oneshot" else name).apply {
+            number = chapterNumberRegex.find(name)?.groupValues?.get(1)?.toDoubleOrNull() ?: Double.NaN
+            stats = SChapter.Stats(views = element.selectFirst(".chapter-list-views")?.text()?.parseCount())
+        }
     }
+
+    private val chapterNumberRegex = Regex("""(?i)(?:chap|chương|chuong)\s*([0-9]+(?:\.[0-9]+)?)""")
 
     override val supportsRelatedMangas get() = true
 
