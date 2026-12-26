@@ -15,50 +15,52 @@ import kotlin.time.Instant
 class SeriesDto(
     private val slug: String,
     private val title: String,
-    @SerialName("cover_url") private val coverUrl: String? = null,
-    private val author: String? = null,
-    private val description: String? = null,
-    private val status: String? = null,
-    private val tags: List<String>? = null,
-    @SerialName("total_views") private val totalViews: Long? = null,
-    @SerialName("total_likes") private val totalLikes: Long? = null,
-    @SerialName("updated_at") private val updatedAt: String? = null,
+    @SerialName("cover_url") private val coverUrl: String?,
+    private val author: String?,
+    private val description: String?,
+    private val status: String?,
+    private val tags: List<String>?,
+    @SerialName("total_views") private val totalViews: Long?,
+    @SerialName("total_likes") private val totalLikes: Long?,
+    @SerialName("updated_at") private val updatedAt: String?,
     private val chapters: List<ChapterDto> = emptyList(),
 ) {
-    fun toSManga() = SManga.create().apply {
-        url = slug
-        title = this@SeriesDto.title
-        thumbnailUrl = coverUrl
-    }
+    fun toSManga() = SManga(
+        url = slug,
+        title = title,
+        thumbnailUrl = coverUrl,
+    )
 
-    fun toSMangaDetails() = SManga.create().apply {
-        url = slug
-        title = this@SeriesDto.title
-        thumbnailUrl = coverUrl
-        author = this@SeriesDto.author
+    fun toSMangaDetails(): SManga {
         val tagList = tags.orEmpty()
-        genres = tagList
-        originalLanguage = tagList.firstNotNullOfOrNull { comicTypeLanguage(it) }
-            ?: tagList.firstNotNullOfOrNull { tagLanguage(it) }
-        if (isAdult(tagList)) contentRating = SManga.ContentRating.Adults
-        description = MarkdownDescription.Builder()
-            .description(this@SeriesDto.description)
-            .build()
-        status = when (this@SeriesDto.status?.lowercase()) {
-            "đang ra", "đang tiến hành" -> SManga.Status.ONGOING
-            "hoàn thành" -> SManga.Status.COMPLETED
-            "tạm ngưng" -> SManga.Status.ON_HIATUS
-            "drop", "đã drop" -> SManga.Status.DROPPED
-            "sắp ra mắt" -> SManga.Status.UPCOMING
-            else -> SManga.Status.UNKNOWN
-        }
-        stats = SManga.Stats(
-            views = totalViews,
-            likes = totalLikes,
-        )
-        extraInfo = listOfNotNull(
-            updatedAt?.substringBefore('T')?.takeIf { it.isNotBlank() }
-                ?.let { SManga.ExtraInfo("Cập nhật", it) },
+        return SManga(
+            url = slug,
+            title = title,
+            thumbnailUrl = coverUrl,
+            author = author,
+            genres = tagList,
+            originalLanguage = tagList.firstNotNullOfOrNull { comicTypeLanguage(it) }
+                ?: tagList.firstNotNullOfOrNull { tagLanguage(it) },
+            contentRating = if (isAdult(tagList)) SManga.ContentRating.Adults else null,
+            description = MarkdownDescription.Builder()
+                .description(description)
+                .build(),
+            status = when (status?.lowercase()) {
+                "đang ra", "đang tiến hành" -> SManga.Status.ONGOING
+                "hoàn thành" -> SManga.Status.COMPLETED
+                "tạm ngưng" -> SManga.Status.ON_HIATUS
+                "drop", "đã drop" -> SManga.Status.DROPPED
+                "sắp ra mắt" -> SManga.Status.UPCOMING
+                else -> SManga.Status.UNKNOWN
+            },
+            stats = SManga.Stats(
+                views = totalViews,
+                likes = totalLikes,
+            ),
+            extraInfo = listOfNotNull(
+                updatedAt?.substringBefore('T')?.takeIf { it.isNotBlank() }
+                    ?.let { SManga.ExtraInfo("Cập nhật", it) },
+            ),
         )
     }
 
@@ -74,35 +76,36 @@ class SeriesDto(
         "19+" in lower || "18+" in lower || "smut" in lower || "nsfw" in lower || "adult" in lower
     } || title.contains("[19+]") || title.contains("[18+]")
 
-    fun toChapterList(): List<SChapter> = chapters
-        .sortedByDescending { it.chapterNumber }
-        .map { it.toSChapter(slug) }
+    fun toChapterList(): List<SChapter> = chapters.map { it.toSChapter(slug) }
 }
 
 @Serializable
 class ChapterDto(
     private val id: Int,
     @SerialName("chapter_number") val chapterNumber: Double,
-    private val title: String? = null,
-    private val views: Long? = null,
-    @SerialName("created_at") private val createdAt: String? = null,
+    private val title: String?,
+    private val views: Long?,
+    @SerialName("created_at") private val createdAt: String?,
     @SerialName("is_locked") private val isLocked: Boolean = false,
 ) {
-    fun toSChapter(slug: String) = SChapter.create().apply {
-        url = id.toString()
-        val numberString = this@ChapterDto.chapterNumber.toString().removeSuffix(".0")
-        name = buildString {
+    fun toSChapter(slug: String): SChapter {
+        val numberString = chapterNumber.toString().removeSuffix(".0")
+        val chapterName = buildString {
             append("Chapter $numberString")
-            this@ChapterDto.title?.takeIf { it.isNotBlank() }?.let { append(": $it") }
+            title?.takeIf { it.isNotBlank() }?.let { append(": $it") }
         }
-        dateUpload = Instant.tryParse(createdAt)
-        memo = buildJsonObject {
-            put("slug", slug)
-            put("chapter_number", numberString)
-        }
-        number = this@ChapterDto.chapterNumber
-        stats = SChapter.Stats(views = this@ChapterDto.views)
-        if (isLocked) contentAccess = SChapter.ContentAccess.Locked
+        return SChapter(
+            url = id.toString(),
+            name = chapterName,
+            number = chapterNumber,
+            dateUpload = Instant.tryParse(createdAt),
+            contentAccess = if (isLocked) SChapter.ContentAccess.Locked else SChapter.ContentAccess.Open,
+            stats = SChapter.Stats(views = views),
+            memo = buildJsonObject {
+                put("slug", slug)
+                put("chapter_number", numberString)
+            },
+        )
     }
 }
 

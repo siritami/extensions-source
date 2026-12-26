@@ -139,6 +139,7 @@ abstract class LavibitWindroom : KeiSource() {
             .parseAs<List<SeriesDto>>()
             .firstOrNull()
             ?.toSMangaDetails()
+            ?.apply { initialized = true }
     }
 
     override suspend fun getMangaUpdate(
@@ -150,6 +151,7 @@ abstract class LavibitWindroom : KeiSource() {
         val url = "$apiUrl/series".toHttpUrl().newBuilder()
             .addQueryParameter("select", "*,chapters(id,chapter_number,title,views,created_at,is_locked)")
             .addQueryParameter("slug", "eq.${manga.url}")
+            .addQueryParameter("chapters.order", "chapter_number.desc")
             .build()
 
         val series = apiGet(url)
