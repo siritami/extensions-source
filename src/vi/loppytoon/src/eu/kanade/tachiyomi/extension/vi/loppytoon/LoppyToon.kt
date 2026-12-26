@@ -11,9 +11,12 @@ import keiyoushi.source.model.Page
 import keiyoushi.source.model.SChapter
 import keiyoushi.source.model.SManga
 import keiyoushi.source.model.SMangaUpdate
+import keiyoushi.utils.MarkdownDescription
 import keiyoushi.utils.asJsoup
+import keiyoushi.utils.comicTypeLanguage
 import keiyoushi.utils.firstInstanceOrNull
 import keiyoushi.utils.parseAs
+import keiyoushi.utils.parseCount
 import keiyoushi.utils.toJsonElement
 import keiyoushi.utils.tryParseDate
 import kotlinx.serialization.json.JsonElement
@@ -145,12 +148,25 @@ abstract class LoppyToon : KeiSource() {
         fetchDetails: Boolean,
         fetchChapters: Boolean,
     ): SMangaUpdate {
-        val document = client.get(getMangaUrl(manga), Fetch.DOCUMENT).asJsoup()
+        val document = if (fetchDetails || fetchChapters) {
+            client.get(getMangaUrl(manga), Fetch.DOCUMENT).asJsoup()
+        } else {
+            null
+        }
         return SMangaUpdate(
-            manga = parseMangaDetails(document, manga),
-            chapters = if (fetchChapters) fetchChapterList(document, manga) else chapters,
+            manga = {
+                if (fetchDetails && document != null) parseMangaDetails(document, manga) else manga
+            },
+            chapters = {
+                if (fetchChapters && document != null) fetchChapterList(document, manga) else chapters
+            },
         )
     }
+
+    private fun scanlatorsFromDocument(document: Document): List<String> = document
+        .select(".info-row:has(.info-label:contains(Nhóm dịch)) .info-value a, .info-row:has(.info-label:contains(Nhóm dịch)) .info-value")
+        .mapNotNull { it.text().trim().takeIf(String::isNotEmpty) }
+        .distinct()
 
     private fun parseMangaDetails(document: Document, manga: SManga): SManga = SManga.create().apply {
         setUrlWithoutDomain(manga.url)
@@ -158,8 +174,17 @@ abstract class LoppyToon : KeiSource() {
         author = document.selectFirst(".info-row:has(.info-label:contains(Tác giả)) .info-value, span.meta-label:contains(Tác giả) + *")?.text()
         genres = document.select(".tags a[href*='/the-loai/'], a[href*='/the-loai/'], .manga-tags a.tag")
             .map { it.text().removePrefix("#").trim() }
-            .filter { it.isNotEmpty() }
+            .filter { it.isNotEmpty() && it != "Thể Loại" }
             .distinct()
+        originalLanguage = genres.firstNotNullOfOrNull { comicTypeLanguage(it) }
+        stats = SManga.Stats(views = infoValue(document, "Lượt xem")?.parseCount())
+        extraInfo = listOfNotNull(
+            scanlatorsFromDocument(document).takeIf { it.isNotEmpty() }
+                ?.let { SManga.ExtraInfo("Nhóm dịch", it) },
+        )
+        if (genres.any { it.equals("18+", ignoreCase = true) || it.equals("Adult", ignoreCase = true) || it.equals("Smut", ignoreCase = true) }) {
+            contentRating = SManga.ContentRating.Adults
+        }
         thumbnailUrl = document.selectFirst(".info-cover img.main-img, .info-cover img:not(.blur-bg), img.cover-image")
             ?.absUrl("src")?.normalizeThumbnailUrl()
 
@@ -171,7 +196,9 @@ abstract class LoppyToon : KeiSource() {
             ?.joinToString("\n\n")
             ?.ifEmpty { descriptionElement.text() }
             .orEmpty()
-        description = descriptionText
+        description = MarkdownDescription.Builder()
+            .description(descriptionText)
+            .build()
         altTitles = listOfNotNull(altName)
 
         status = document.selectFirst(".info-row:has(.info-label:contains(Tình trạng)) .info-value, span.meta-label:contains(Tình trạng) + *")
@@ -185,7 +212,8 @@ abstract class LoppyToon : KeiSource() {
     }
 
     private suspend fun fetchChapterList(document: Document, manga: SManga): List<SChapter> {
-        val chapters = parseChapters(document).toMutableList()
+        val scanlators = scanlatorsFromDocument(document)
+        val chapters = parseChapters(document, scanlators).toMutableList()
         val slug = baseUrl.toHttpUrl().resolve(manga.url)?.pathSegments?.getOrNull(1)
             ?: return chapters
 
@@ -201,7 +229,7 @@ abstract class LoppyToon : KeiSource() {
             val chapterData = client.get(url, Fetch.XHR).parseAs<ChapterResponse>()
             val newChapters = chapterData.html
                 .takeIf(String::isNotBlank)
-                ?.let { parseChapters(Jsoup.parseBodyFragment(it, baseUrl)) }
+                ?.let { parseChapters(Jsoup.parseBodyFragment(it, baseUrl), scanlators) }
                 .orEmpty()
             chapters += newChapters
             offset += newChapters.size
@@ -211,7 +239,7 @@ abstract class LoppyToon : KeiSource() {
         return chapters.distinctBy { it.url }
     }
 
-    private fun parseChapters(document: Document): List<SChapter> = document.select("li.chapter-item, li.episode-item, a.chapter-item").mapNotNull { element ->
+    private fun parseChapters(document: Document, scanlators: List<String> = emptyList()): List<SChapter> = document.select("li.chapter-item, li.episode-item, a.chapter-item").mapNotNull { element ->
         val linkElement = if (element.tagName() == "a") element else element.selectFirst("div.episode-title a, a[href]") ?: return@mapNotNull null
         val chapterUrl = linkElement.absUrl("href").takeIf(String::isNotEmpty) ?: return@mapNotNull null
         val chapterName = element.selectFirst("h3")?.text()?.takeIf(String::isNotBlank)
@@ -222,9 +250,22 @@ abstract class LoppyToon : KeiSource() {
         SChapter.create().apply {
             setUrlWithoutDomain(chapterUrl)
             name = chapterName
+            number = chapterNumberRegex.find(chapterName)?.groupValues?.get(1)?.toDoubleOrNull() ?: Double.NaN
+            this.scanlators = scanlators
             dateUpload = element.selectFirst("span.chapter-date")?.text().toDate()
+            element.selectFirst(".episode-cover img, img")?.absUrl("src")
+                ?.takeIf { it.isNotBlank() }
+                ?.let { thumbnail = SChapter.Thumbnail(it) }
         }
     }
+
+    private fun infoValue(document: Document, label: String): String? = document
+        .selectFirst(".info-row:has(.info-label:containsOwn($label)) .info-value")
+        ?.text()
+        ?.trim()
+        ?.takeIf { it.isNotEmpty() }
+
+    private val chapterNumberRegex = Regex("""(?i)(?:chap|chương|chuong|chapter)\s*([0-9]+(?:\.[0-9]+)?)""")
 
     private fun String?.toDate(): Long {
         val value = this?.trim() ?: return 0L
