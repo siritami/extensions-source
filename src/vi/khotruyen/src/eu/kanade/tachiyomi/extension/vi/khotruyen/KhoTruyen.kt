@@ -127,10 +127,11 @@ abstract class KhoTruyen :
         fetchDetails: Boolean,
         fetchChapters: Boolean,
     ): SMangaUpdate {
+        if (!fetchDetails && !fetchChapters) return SMangaUpdate(manga = manga, chapters = chapters)
         val story = fetchStory(mangaSlug(manga))
         return SMangaUpdate(
-            manga = story.toSManga(apiUrl),
-            chapters = story.toSChapters(),
+            manga = { if (fetchDetails) story.toSManga(apiUrl) else manga },
+            chapters = { if (fetchChapters) story.toSChapters() else chapters },
         )
     }
 

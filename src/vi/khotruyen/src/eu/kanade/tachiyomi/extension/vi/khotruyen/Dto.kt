@@ -4,6 +4,7 @@ import keiyoushi.source.model.Page
 import keiyoushi.source.model.SChapter
 import keiyoushi.source.model.SManga
 import keiyoushi.utils.MarkdownDescription
+import keiyoushi.utils.comicTypeLanguage
 import keiyoushi.utils.tryParseDateTime
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.buildJsonObject
@@ -36,6 +37,9 @@ class StoryDto(
     private val contributors: List<ContributorDto>? = null,
     private val chapters: List<ChapterDto>? = null,
     private val description: String? = null,
+    private val views: Long? = null,
+    private val rating: Double? = null,
+    private val votes: Int? = null,
 ) {
     /** Image stories carry page images; the API's `novel` type is text only. */
     fun isImageStory(): Boolean = type == "manga"
@@ -54,15 +58,34 @@ class StoryDto(
             status = this@StoryDto.status.toStatus()
             description = buildDescription()
             url = "/$MANGA_PATH/${this@StoryDto.slug}"
+            stats = SManga.Stats(views = this@StoryDto.views)
+            rating = this@StoryDto.rating
+                ?.takeIf { it > 0 && (this@StoryDto.votes ?: 0) > 0 }
+                ?.let { SManga.Rating.of(it, 5, this@StoryDto.votes) }
+            if (this@StoryDto.isAdult) contentRating = SManga.ContentRating.Adults
+            originalLanguage = taxonomies.orEmpty()
+                .firstOrNull { it.group == "content-type" }
+                ?.name
+                ?.let { comicTypeLanguage(it) }
+            extraInfo = listOfNotNull(
+                translatorNames().takeIf { it.isNotEmpty() }
+                    ?.let { SManga.ExtraInfo("Nhóm dịch", it) },
+            )
             memo = buildJsonObject {
                 storyGenres.firstOrNull()?.let { put(GENRE_MEMO, it.slug) }
             }
         }
     }
 
+    fun translatorNames(): List<String> = contributors.orEmpty()
+        .filter { it.role == "group" || it.role == "translator" }
+        .map { it.name.trim() }
+        .filter { it.isNotEmpty() }
+        .distinct()
+
     fun toSChapters(): List<SChapter> = chapters.orEmpty()
         .filter { it.mediaType == "image" }
-        .map { it.toSChapter(slug) }
+        .map { it.toSChapter(slug, translatorNames()) }
 
     fun toPages(chapterSlug: String, assetBaseUrl: String): List<Page> = chapters.orEmpty()
         .firstOrNull { it.slug == chapterSlug }
@@ -100,11 +123,12 @@ class ChapterDto(
     private val updatedAt: String? = null,
     private val pages: List<PageDto>? = null,
 ) {
-    fun toSChapter(storySlug: String): SChapter = SChapter.create().apply {
+    fun toSChapter(storySlug: String, scanlators: List<String>): SChapter = SChapter.create().apply {
         name = this@ChapterDto.title
         url = "/$MANGA_PATH/$storySlug/chuong/${this@ChapterDto.slug}"
         dateUpload = this@ChapterDto.updatedAt?.let { chapterDateFormat.tryParseDateTime(it, chapterZone) } ?: 0L
-        this@ChapterDto.num?.let { chapterNumber = it.toFloat() }
+        this@ChapterDto.num?.let { number = it }
+        this.scanlators = scanlators
     }
 
     fun toPages(assetBaseUrl: String): List<Page> = pages.orEmpty()
