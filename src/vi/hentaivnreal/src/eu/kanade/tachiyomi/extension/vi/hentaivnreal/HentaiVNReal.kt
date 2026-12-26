@@ -22,6 +22,7 @@ import keiyoushi.utils.tryParseDate
 import kotlinx.serialization.json.JsonElement
 import okhttp3.HttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrl
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.OkHttpClient
 import org.jsoup.nodes.Document
 import org.jsoup.nodes.Element
@@ -108,14 +109,15 @@ abstract class HentaiVNReal : KeiSource() {
     // ============================== Lists =================================
 
     private fun mangaListParse(document: Document): MangasPage {
-        val mangas = document.select(".item-list li.item").map { element ->
-            SManga.create().apply {
-                val link = element.selectFirst(".box-cover a, .box-description a")!!
-                setUrlWithoutDomain(link.absUrl("href"))
-                title = element.selectFirst(".box-description p a")?.text()
-                    ?: link.attr("title").ifEmpty { link.text() }
-                thumbnailUrl = element.selectFirst("img")?.let(::imageElement)
-            }
+        val mangas = document.select(".item-list li.item").mapNotNull { element ->
+            val link = element.selectFirst(".box-cover a, .box-description a") ?: return@mapNotNull null
+            val title = element.selectFirst(".box-description p a")?.text()
+                ?: link.attr("title").ifEmpty { link.text() }
+            SManga(
+                url = link.absUrl("href").toHttpUrlOrNull()?.encodedPath ?: return@mapNotNull null,
+                title = title,
+                thumbnailUrl = element.selectFirst("img")?.let(::imageElement),
+            )
         }
 
         val hasNextPage = document.selectFirst("ul.pagination a:contains(Next)") != null
@@ -131,7 +133,7 @@ abstract class HentaiVNReal : KeiSource() {
 
         val mangaPath = "/truyen/${url.pathSegments.getOrNull(1) ?: return null}"
 
-        val manga = SManga.create().apply { setUrlWithoutDomain(mangaPath) }
+        val manga = SManga(url = mangaPath, title = "")
         return getMangaUpdate(manga, emptyList(), fetchDetails = true, fetchChapters = false).manga()
             .apply { initialized = true }
     }
@@ -164,16 +166,16 @@ abstract class HentaiVNReal : KeiSource() {
     private fun scanlators(document: Document): List<String> = document
         .selectFirst(".page-info p:has(.info:contains(Nhóm dịch))")
         ?.select("a.info-link")
-        ?.mapNotNull { it.text().trim().takeIf(String::isNotEmpty) }
+        ?.mapNotNull { it.text().takeIf(String::isNotEmpty) }
         .orEmpty()
         .distinct()
 
-    private fun mangaDetailsParse(document: Document, manga: SManga): SManga = SManga.create().apply {
-        setUrlWithoutDomain(manga.url)
+    private fun mangaDetailsParse(document: Document, manga: SManga): SManga {
         val info = document.selectFirst(".page-info") ?: document
-        title = info.selectFirst("h1")!!.text()
-        author = info.selectFirst("p:has(.info:contains(Tác giả)) a")?.text()
-
+        val title = info.selectFirst("h1")!!.text()
+        val genres = info.select("p:has(.info:contains(Thể Loại)) a.tag")
+            .map { it.text() }
+            .filter { it.isNotEmpty() }
         val otherNames = info.selectFirst("p:has(.info:contains(Tên Khác))")
             ?.selectFirst("span:not(.info)")
             ?.text()
@@ -181,37 +183,37 @@ abstract class HentaiVNReal : KeiSource() {
             ?.nextElementSibling()
             ?.wholeText()
             ?.trim()
-        description = MarkdownDescription.Builder()
-            .description(synopsis)
-            .build()
-        altTitles = listOfNotNull(otherNames)
-
-        genres = info.select("p:has(.info:contains(Thể Loại)) a.tag")
-            .map { it.text().trim() }
-            .filter { it.isNotEmpty() }
-        originalLanguage = genres.firstNotNullOfOrNull { comicTypeLanguage(it) }
-        contentRating = SManga.ContentRating.Adults
-        stats = SManga.Stats(
-            views = info.selectFirst("p:has(.info:contains(Lượt xem)) > span:not(.info):not(.bookmark)")
-                ?.text()
-                ?.parseCount(),
-        )
-        extraInfo = listOfNotNull(
-            scanlators(document).takeIf { it.isNotEmpty() }
-                ?.let { SManga.ExtraInfo("Nhóm dịch", it) },
-        )
-
         val statusText = info.selectFirst("p:has(.info:contains(Tình Trạng))")
             ?.text()
             ?.lowercase()
-        status = when {
-            statusText == null -> SManga.Status.UNKNOWN
-            "hoàn thành" in statusText -> SManga.Status.COMPLETED
-            "đang tiến hành" in statusText -> SManga.Status.ONGOING
-            else -> SManga.Status.UNKNOWN
-        }
-
-        thumbnailUrl = document.selectFirst(".page-ava img")?.let(::imageElement)
+        return SManga(
+            url = manga.url,
+            title = title,
+            altTitles = listOfNotNull(otherNames),
+            thumbnailUrl = document.selectFirst(".page-ava img")?.let(::imageElement),
+            author = info.selectFirst("p:has(.info:contains(Tác giả)) a")?.text(),
+            description = MarkdownDescription.Builder()
+                .description(synopsis)
+                .build(),
+            genres = genres,
+            originalLanguage = genres.firstNotNullOfOrNull { comicTypeLanguage(it) },
+            contentRating = SManga.ContentRating.Adults,
+            status = when {
+                statusText == null -> SManga.Status.UNKNOWN
+                "hoàn thành" in statusText -> SManga.Status.COMPLETED
+                "đang tiến hành" in statusText -> SManga.Status.ONGOING
+                else -> SManga.Status.UNKNOWN
+            },
+            stats = SManga.Stats(
+                views = info.selectFirst("p:has(.info:contains(Lượt xem)) > span:not(.info):not(.bookmark)")
+                    ?.text()
+                    ?.parseCount(),
+            ),
+            extraInfo = listOfNotNull(
+                scanlators(document).takeIf { it.isNotEmpty() }
+                    ?.let { SManga.ExtraInfo("Nhóm dịch", it) },
+            ),
+        )
     }
 
     // ============================== Related ===============================
@@ -237,26 +239,29 @@ abstract class HentaiVNReal : KeiSource() {
             .distinctBy { it.url }
     }
 
-    private fun relatedMangaParse(item: Element): SManga = SManga.create().apply {
+    private fun relatedMangaParse(item: Element): SManga {
         val link = item.selectFirst("a[href^=/truyen/]")!!
-        setUrlWithoutDomain(link.absUrl("href"))
-        title = item.selectFirst(".des-same b")?.text() ?: link.text()
-        thumbnailUrl = item.selectFirst(".img-same div[style*=url]")
-            ?.attr("style")
-            ?.let { backgroundUrlRegex.find(it)?.groupValues?.get(2) }
+        return SManga(
+            url = link.absUrl("href").toHttpUrl().encodedPath,
+            title = item.selectFirst(".des-same b")?.text() ?: link.text(),
+            thumbnailUrl = item.selectFirst(".img-same div[style*=url]")
+                ?.attr("style")
+                ?.let { backgroundUrlRegex.find(it)?.groupValues?.get(2) },
+        )
     }
 
     // ============================== Chapters ==============================
 
     private fun chapterListParse(document: Document, scanlators: List<String>): List<SChapter> = document.select("table.listing tr").mapNotNull { row ->
         val link = row.selectFirst("td a") ?: return@mapNotNull null
-        SChapter.create().apply {
-            setUrlWithoutDomain(link.absUrl("href"))
-            name = link.text()
-            number = chapterNumberRegex.find(name)?.groupValues?.get(1)?.toDoubleOrNull() ?: Double.NaN
-            this.scanlators = scanlators
-            dateUpload = dateFormat.tryParseDate(row.select("td:last-child").text())
-        }
+        val chapterName = link.text()
+        SChapter(
+            url = link.absUrl("href").toHttpUrlOrNull()?.encodedPath ?: return@mapNotNull null,
+            name = chapterName,
+            number = chapterNumberRegex.find(chapterName)?.groupValues?.get(1)?.toDoubleOrNull() ?: Double.NaN,
+            scanlators = scanlators,
+            dateUpload = dateFormat.tryParseDate(row.select("td:last-child").text()),
+        )
     }
 
     private val chapterNumberRegex = Regex("""(?i)(?:chap|chương|chuong)\s*([0-9]+(?:\.[0-9]+)?)""")
