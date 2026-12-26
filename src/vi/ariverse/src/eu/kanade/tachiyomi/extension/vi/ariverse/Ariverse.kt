@@ -72,7 +72,7 @@ abstract class Ariverse :
         }
         authMutex.withLock {
             if (cachedAuthToken == null && !notLoggedIn) {
-                val token = runCatching { getLocalStorage(baseUrl, "token") }.getOrNull()
+                val token = getLocalStorage(baseUrl, "token")
                 if (token.isNullOrBlank()) {
                     notLoggedIn = true
                 } else {
@@ -229,7 +229,11 @@ abstract class Ariverse :
 
         val code = response.code
         val apiMessage = response.use {
-            runCatching { it.parseAs<ApiError>().message }.getOrNull()
+            if (it.body.contentType()?.subtype?.contains("json") == true) {
+                it.parseAs<ApiError>().message
+            } else {
+                null
+            }
         }
         if (!apiMessage.isNullOrBlank()) throw Exception(apiMessage)
         throw HttpException(code)
