@@ -16,8 +16,10 @@ import keiyoushi.source.model.SMangaUpdate
 import keiyoushi.utils.applicationContext
 import keiyoushi.utils.asJsoup
 import keiyoushi.utils.attrOrNull
+import keiyoushi.utils.comicTypeLanguage
 import keiyoushi.utils.firstInstanceOrNull
 import keiyoushi.utils.parseAs
+import keiyoushi.utils.parseCount
 import keiyoushi.utils.runWebView
 import keiyoushi.utils.toJsonElement
 import keiyoushi.utils.toJsonString
@@ -191,13 +193,34 @@ abstract class DamCoNuong : KeiSource() {
         fetchChapters: Boolean,
     ): SMangaUpdate {
         val slug = manga.url.trimStart('/').substringAfterLast('/')
-        val document = fetchHtmlDocument("$baseUrl/truyen/$slug")
+        val document = if (fetchDetails || fetchChapters) {
+            fetchHtmlDocument("$baseUrl/truyen/$slug")
+        } else {
+            null
+        }
 
         return SMangaUpdate(
-            manga = parseDetailsFromHtml(document, slug).apply { this.url = manga.url },
-            chapters = parseChaptersFromHtml(document),
+            manga = {
+                if (fetchDetails && document != null) {
+                    parseDetailsFromHtml(document, slug).apply { this.url = manga.url }
+                } else {
+                    manga
+                }
+            },
+            chapters = {
+                if (fetchChapters && document != null) {
+                    parseChaptersFromHtml(document, scanlatorsFromHtml(document))
+                } else {
+                    chapters
+                }
+            },
         )
     }
+
+    private fun scanlatorsFromHtml(document: Document): List<String> = document
+        .select(".md-rail dt:contains(Nhóm dịch) + dd a.md-chip, .md-rail dt:contains(Nhóm dịch) + dd span")
+        .mapNotNull { it.text().trim().takeIf(String::isNotEmpty) }
+        .distinct()
 
     private fun parseDetailsFromHtml(document: Document, slug: String): SManga = SManga.create().apply {
         url = "/truyen/$slug"
@@ -211,6 +234,22 @@ abstract class DamCoNuong : KeiSource() {
             .joinToString { it.text().trim() }.ifEmpty { null }
         genres = document.select(".md-rail-genres a.md-chip, .md-rail dt:contains(Thể loại) + dd a.md-chip")
             .map { it.text() }
+        altTitles = document.selectFirst("p.md-alt")?.text().orEmpty()
+            .split('/', '|')
+            .map { it.trim() }
+            .filter { it.isNotEmpty() && !it.equals(title.trim(), ignoreCase = true) }
+            .distinct()
+        originalLanguage = document.selectFirst(".md-badge-plain")?.text()?.let { comicTypeLanguage(it) }
+        rating = parseRating(document)
+        stats = SManga.Stats(
+            views = parseStats(document, "lượt xem"),
+            followers = parseStats(document, "theo dõi"),
+        )
+        contentRating = SManga.ContentRating.Adults
+        extraInfo = listOfNotNull(
+            scanlatorsFromHtml(document).takeIf { it.isNotEmpty() }
+                ?.let { SManga.ExtraInfo("Nhóm dịch", it) },
+        )
         status = when {
             document.selectFirst(".md-badge-done") != null -> SManga.Status.COMPLETED
             document.selectFirst(".md-badge")?.text()?.contains("hoàn thành", ignoreCase = true) == true -> SManga.Status.COMPLETED
@@ -220,16 +259,35 @@ abstract class DamCoNuong : KeiSource() {
         }
     }
 
-    private fun parseChaptersFromHtml(document: Document): List<SChapter> {
+    private fun parseRating(document: Document): SManga.Rating? {
+        val entry = document.selectFirst("ul.md-stats li:has(.sr-only:contains(Đánh giá))") ?: return null
+        val score = entry.selectFirst("strong")?.text()?.trim()?.replace(',', '.')?.toDoubleOrNull() ?: return null
+        val votes = entry.select("span").lastOrNull { "lượt" in it.text() }?.text()?.parseCount()
+        return SManga.Rating.of(score, 5, votes)
+    }
+
+    private fun parseStats(document: Document, label: String): Long? = document
+        .select("ul.md-stats li")
+        .firstOrNull { !it.hasClass("md-stat-latest") && it.text().contains(label) }
+        ?.selectFirst("strong")
+        ?.text()
+        ?.parseCount()
+
+    private fun parseChaptersFromHtml(document: Document, scanlators: List<String>): List<SChapter> {
         val chapterLinks = document.select("ul#md-chapter-list li a.md-ch, a.md-ch")
         return chapterLinks.map { a ->
             SChapter.create().apply {
                 url = a.absUrl("href").toHttpUrl().encodedPath
                 name = a.selectFirst(".md-ch-title")?.text()?.trim() ?: a.text().trim()
+                number = chapterNumberRegex.find(name)?.groupValues?.get(1)?.toDoubleOrNull() ?: Double.NaN
+                this.scanlators = scanlators
                 dateUpload = parseRelativeDate(a.selectFirst(".md-ch-meta span")?.text())
+                stats = SChapter.Stats(views = a.selectFirst(".md-ch-views")?.text()?.parseCount())
             }
         }
     }
+
+    private val chapterNumberRegex = Regex("""(?i)^(?:chapter|chương|chuong|chap)\s*([0-9]+(?:\.[0-9]+)?)""")
 
     private val numberRegex = Regex("""\d+""")
     private val dateFormat = DateTimeFormatter.ofPattern("dd/MM/yyyy", Locale.ROOT)
