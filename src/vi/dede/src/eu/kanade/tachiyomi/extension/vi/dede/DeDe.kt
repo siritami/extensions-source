@@ -22,6 +22,7 @@ import keiyoushi.utils.textOrNull
 import keiyoushi.utils.tryParseDate
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 import okhttp3.HttpUrl
@@ -113,12 +114,7 @@ abstract class DeDe : KeiSource() {
 
         val mangaUrl = "$baseUrl/$type/$slug"
         val document = client.get(mangaUrl, Fetch.DOCUMENT).asJsoup()
-        val existing = SManga(
-            url = slug,
-            title = "",
-            memo = buildJsonObject { put("type", type) },
-        )
-        return parseMangaDetails(document, existing).apply {
+        return parseMangaDetails(document, slug, null, buildJsonObject { put("type", type) }).apply {
             initialized = true
         }
     }
@@ -156,7 +152,7 @@ abstract class DeDe : KeiSource() {
         }
         return SMangaUpdate(
             manga = {
-                if (fetchDetails && document != null) parseMangaDetails(document, manga) else manga
+                if (fetchDetails && document != null) parseMangaDetails(document, manga.url, manga.title, manga.memo) else manga
             },
             chapters = {
                 if (fetchChapters && document != null) parseChapterList(document) else chapters
@@ -164,10 +160,10 @@ abstract class DeDe : KeiSource() {
         )
     }
 
-    private fun parseMangaDetails(document: Document, existing: SManga): SManga {
+    private fun parseMangaDetails(document: Document, url: String, fallbackTitle: String?, memo: JsonObject): SManga {
         val title = document.selectFirst(".if-desc__title h1")?.textOrNull()
             ?: document.selectFirst("h1.h3-title")?.textOrNull()
-            ?: existing.title.takeIf { it.isNotBlank() }
+            ?: fallbackTitle?.takeIf { it.isNotBlank() }
             ?: error("Missing manga title")
 
         val status = when (document.infoValue("Trạng thái")?.lowercase()) {
@@ -178,7 +174,7 @@ abstract class DeDe : KeiSource() {
         }
 
         return SManga(
-            url = existing.url,
+            url = url,
             title = title,
             thumbnailUrl = document.selectFirst(".if-thumbnail-img img")?.absUrl("src"),
             author = document.infoValue("Tác giả"),
@@ -193,7 +189,7 @@ abstract class DeDe : KeiSource() {
                 likes = document.likeCount()?.parseCount(),
             ),
             contentRating = SManga.ContentRating.Adults,
-            memo = existing.memo,
+            memo = memo,
         )
     }
 
