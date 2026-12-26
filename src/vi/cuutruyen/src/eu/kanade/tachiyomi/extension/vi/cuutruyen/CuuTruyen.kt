@@ -105,24 +105,30 @@ abstract class CuuTruyen :
         fetchChapters: Boolean,
     ): SMangaUpdate {
         val mangaId = manga.url.substringAfterLast('/')
+        val detail = if (fetchDetails || fetchChapters) {
+            client.get("$baseUrl/api/v2/mangas/$mangaId", Fetch.XHR)
+                .parseAs<MangaDetailResponse>()
+                .data
+        } else {
+            null
+        }
 
         return SMangaUpdate(
             manga = {
-                if (fetchDetails) {
-                    client.get("$baseUrl/api/v2/mangas/$mangaId", Fetch.XHR)
-                        .parseAs<MangaDetailResponse>()
-                        .data
-                        .toSManga(useMobileCover)
+                if (fetchDetails && detail != null) {
+                    detail.toSManga(useMobileCover)
                 } else {
                     manga
                 }
             },
             chapters = {
                 if (fetchChapters) {
+                    val scanlators = detail?.teamNames().orEmpty()
                     client.get("$baseUrl/api/v2/mangas/$mangaId/chapters", Fetch.XHR)
                         .parseAs<ChapterListResponse>()
                         .data
-                        .map { it.toSChapter(mangaId) }
+                        .let { ChapterDto.sortDescending(it) }
+                        .map { it.toSChapter(mangaId, scanlators) }
                 } else {
                     chapters
                 }
