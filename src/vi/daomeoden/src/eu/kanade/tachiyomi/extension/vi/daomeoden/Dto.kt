@@ -34,8 +34,8 @@ class PaginationDto(
 
 @Serializable
 class ImagesDto(
-    val cover: String? = null,
-    @SerialName("cover_url") val coverUrl: String? = null,
+    val cover: String?,
+    @SerialName("cover_url") val coverUrl: String?,
 )
 
 @Serializable
@@ -52,21 +52,21 @@ class BookDto(
     val title: String = "",
     val slug: String = "",
     val url: String = "",
-    val status: String? = null,
+    val status: String?,
     @SerialName("is_adult") val isAdult: Boolean = false,
-    val images: ImagesDto = ImagesDto(),
+    val images: ImagesDto?,
 ) {
-    fun toSManga(): SManga = SManga.create().apply {
-        title = name.ifEmpty { this@BookDto.title }
-        url = this@BookDto.url
-        thumbnailUrl = images.coverUrl
-        status = parseStatus(this@BookDto.status)
-    }
+    fun toSManga(): SManga = SManga(
+        url = url,
+        title = name.ifEmpty { title },
+        thumbnailUrl = images?.coverUrl,
+        status = parseStatus(status),
+    )
 }
 
 @Serializable
 class MangaDetailResponse(
-    val data: MangaDetailDto = MangaDetailDto(),
+    val data: MangaDetailDto,
 )
 
 @Serializable
@@ -75,44 +75,47 @@ class MangaDetailDto(
     val name: String = "",
     val title: String = "",
     val url: String = "",
-    val description: String? = null,
-    val status: NamedDto? = null,
-    val author: String? = null,
-    val images: ImagesDto = ImagesDto(),
+    val description: String?,
+    val status: NamedDto?,
+    val author: String?,
+    val images: ImagesDto?,
     val categories: List<NamedDto> = emptyList(),
     val tags: List<NamedDto> = emptyList(),
     val authors: List<NamedDto> = emptyList(),
     @SerialName("is_adult") val isAdult: Boolean = false,
-    val statics: StaticsDto? = null,
-    val views: Long? = null,
-    val bookmarks: Long? = null,
+    val statics: StaticsDto?,
+    val views: Long?,
+    val bookmarks: Long?,
     val recommendations: JsonElement = JsonNull,
 ) {
-    fun toSManga(mangaUrl: String): SManga = SManga.create().apply {
-        url = mangaUrl
-        title = name.ifEmpty { this@MangaDetailDto.title }
-        thumbnailUrl = images.coverUrl
-        status = parseStatus(this@MangaDetailDto.status?.name)
-        author = authors.map { it.name.trim() }
+    fun toSManga(mangaUrl: String): SManga {
+        val authorName = authors.map { it.name.trim() }
             .filter { it.isNotEmpty() }
             .takeIf { it.isNotEmpty() }
-            ?.joinToString(", ")
+            ?.joinToString()
             ?: this@MangaDetailDto.author?.takeIf { it.isNotBlank() && it != "Đang cập nhật" }
-        genres = (categories + tags).map { it.name }.distinct()
-        originalLanguage = (categories + tags).firstNotNullOfOrNull { comicTypeLanguage(it.name) }
-        contentRating = if (isAdult) SManga.ContentRating.Adults else null
-        stats = SManga.Stats(views = statics?.viewsAll ?: this@MangaDetailDto.views, followers = bookmarks)
-        description = this@MangaDetailDto.description
-            ?.let { Jsoup.parseBodyFragment(it).text() }
-            ?.trim()
-            ?.takeIf { it.isNotEmpty() }
-            ?.escapeMarkdown()
+        return SManga(
+            url = mangaUrl,
+            title = name.ifEmpty { this@MangaDetailDto.title },
+            description = this@MangaDetailDto.description
+                ?.let { Jsoup.parseBodyFragment(it).wholeText() }
+                ?.trim()
+                ?.takeIf { it.isNotEmpty() }
+                ?.escapeMarkdown(),
+            thumbnailUrl = images?.coverUrl,
+            author = authorName,
+            status = parseStatus(this@MangaDetailDto.status?.name),
+            genres = (categories + tags).map { it.name }.distinct(),
+            originalLanguage = (categories + tags).firstNotNullOfOrNull { comicTypeLanguage(it.name) },
+            contentRating = if (isAdult) SManga.ContentRating.Adults else null,
+            stats = SManga.Stats(views = statics?.viewsAll ?: this@MangaDetailDto.views, followers = bookmarks),
+        )
     }
 }
 
 @Serializable
 class StaticsDto(
-    @SerialName("views_all") val viewsAll: Long? = null,
+    @SerialName("views_all") val viewsAll: Long?,
 )
 
 @Serializable
@@ -126,17 +129,17 @@ class ChapterDto(
     @SerialName("manga_id") val mangaId: Int = 0,
     val number: Double = 0.0,
     val title: String = "",
-    @SerialName("updated_at") val updatedAt: String? = null,
+    @SerialName("updated_at") val updatedAt: String?,
     val url: String = "",
-    val views: Long? = null,
+    val views: Long?,
 ) {
-    fun toSChapter(): SChapter = SChapter.create().apply {
-        url = this@ChapterDto.url
-        name = title.ifEmpty { "Chapter ${this@ChapterDto.number}" }
-        number = this@ChapterDto.number
-        dateUpload = chapterDateFormat.tryParseDateTime(updatedAt, chapterDateZone)
-        stats = SChapter.Stats(views = views)
-    }
+    fun toSChapter(): SChapter = SChapter(
+        url = url,
+        name = title.ifEmpty { "Chapter $number" },
+        number = number,
+        dateUpload = chapterDateFormat.tryParseDateTime(updatedAt, chapterDateZone),
+        stats = SChapter.Stats(views = views),
+    )
 }
 
 @Serializable
