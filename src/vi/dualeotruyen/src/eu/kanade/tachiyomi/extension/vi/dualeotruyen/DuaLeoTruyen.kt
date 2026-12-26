@@ -12,7 +12,6 @@ import keiyoushi.source.model.Page
 import keiyoushi.source.model.SChapter
 import keiyoushi.source.model.SManga
 import keiyoushi.source.model.SMangaUpdate
-import keiyoushi.source.model.getUrlWithoutDomain
 import keiyoushi.utils.MarkdownDescription
 import keiyoushi.utils.asJsoup
 import keiyoushi.utils.comicTypeLanguage
@@ -20,12 +19,14 @@ import keiyoushi.utils.firstInstanceOrNull
 import keiyoushi.utils.parseAs
 import keiyoushi.utils.parseCount
 import keiyoushi.utils.runWebView
+import keiyoushi.utils.stringOrNull
 import keiyoushi.utils.textOrNull
 import keiyoushi.utils.toJsonElement
 import keiyoushi.utils.tryParseDate
 import kotlinx.serialization.Serializable
-import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.put
 import okhttp3.HttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
@@ -71,18 +72,24 @@ abstract class DuaLeoTruyen : KeiSource() {
 
     private fun mangaFromElement(element: Element): SManga {
         val linkElement = element.selectFirst("a[href*=/truyen-tranh/]")!!
+        val slug = linkElement.absUrl("href").toHttpUrl().pathSegments.getOrNull(1) ?: ""
         return SManga(
-            url = getUrlWithoutDomain(linkElement.absUrl("href")),
+            url = slug,
             title = linkElement.selectFirst(".name")!!.text(),
             thumbnailUrl = linkElement.selectFirst(".img img")?.absUrl("data-src"),
         )
+    }
+
+    override fun getMangaUrl(manga: SManga): String {
+        if (manga.url.startsWith("/")) return baseUrl + manga.url
+        return "$baseUrl/truyen-tranh/${manga.url}"
     }
 
     override suspend fun getMangaByUrl(url: HttpUrl): SManga? {
         if (url.host != baseUrl.toHttpUrl().host || url.pathSegments.firstOrNull() != "truyen-tranh") return null
 
         val slug = url.pathSegments.getOrNull(1) ?: return null
-        val manga = SManga(url = "/truyen-tranh/$slug", title = "")
+        val manga = SManga(url = slug, title = "")
         return getMangaUpdate(manga, emptyList(), fetchDetails = true, fetchChapters = false).manga()
     }
 
@@ -134,7 +141,7 @@ abstract class DuaLeoTruyen : KeiSource() {
                 ?.let { SManga.ExtraInfo("Nhóm dịch", it) },
         )
         genres = document.select(".list-tag-story a")
-            .map { it.text().trim() }
+            .map { it.text() }
             .filter { it.isNotEmpty() }
             .distinct()
         originalLanguage = genres.firstNotNullOfOrNull { comicTypeLanguage(it) }
@@ -167,15 +174,28 @@ abstract class DuaLeoTruyen : KeiSource() {
         .select(".chapter-item")
         .map { element ->
             val linkElement = element.selectFirst(".chap_name a")!!
-            val chapter = SChapter(
-                url = getUrlWithoutDomain(linkElement.absUrl("href")),
-                name = linkElement.text(),
+            val chapterName = linkElement.text()
+            val href = linkElement.absUrl("href").toHttpUrl()
+            val mangaSlug = href.pathSegments.getOrNull(1) ?: ""
+            val chapterSlug = href.pathSegments.drop(2).joinToString("/")
+            SChapter(
+                url = chapterSlug.ifEmpty { href.encodedPath },
+                name = chapterName,
+                number = chapterNumberRegex.find(chapterName)?.groupValues?.get(1)?.toDoubleOrNull() ?: Double.NaN,
+                scanlators = scanlators,
                 dateUpload = parseDate(element.selectFirst(".chap_update")?.text()),
+                memo = buildJsonObject {
+                    put("mangaSlug", mangaSlug)
+                },
             )
-            chapter.number = chapterNumberRegex.find(chapter.name)?.groupValues?.get(1)?.toDoubleOrNull() ?: Double.NaN
-            chapter.scanlators = scanlators
-            chapter
         }
+
+    override fun getChapterUrl(chapter: SChapter): String {
+        if (chapter.url.startsWith("/")) return baseUrl + chapter.url
+        val mangaSlug = chapter.memo["mangaSlug"]?.stringOrNull
+        if (mangaSlug == null) return "$baseUrl/${chapter.url}"
+        return "$baseUrl/truyen-tranh/$mangaSlug/${chapter.url}"
+    }
 
     private val chapterNumberRegex = Regex("""(?i)chapter\s*([0-9]+(?:\.[0-9]+)?)""")
 
@@ -263,8 +283,9 @@ abstract class DuaLeoTruyen : KeiSource() {
 
             poll(interval = 500.milliseconds) {
                 evaluateJs("window.$resultName || ''") { value ->
-                    val text = runCatching { Json.decodeFromString<String>(value) }.getOrNull()
-                    if (text.isNullOrBlank()) return@evaluateJs
+                    if (value.isBlank()) return@evaluateJs
+                    val text = value.parseAs<String>()
+                    if (text.isBlank()) return@evaluateJs
                     resolve(text)
                 }
             }
@@ -301,8 +322,8 @@ abstract class DuaLeoTruyen : KeiSource() {
     @Serializable
     private class CaptureResult(
         val ok: Boolean = false,
-        val payload: CapturePayload? = null,
-        val error: String? = null,
+        val payload: CapturePayload?,
+        val error: String?,
     )
 
     @Serializable
