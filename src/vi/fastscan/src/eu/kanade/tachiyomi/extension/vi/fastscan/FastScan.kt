@@ -11,9 +11,12 @@ import keiyoushi.source.model.Page
 import keiyoushi.source.model.SChapter
 import keiyoushi.source.model.SManga
 import keiyoushi.source.model.SMangaUpdate
+import keiyoushi.utils.MarkdownDescription
 import keiyoushi.utils.asJsoup
+import keiyoushi.utils.comicTypeLanguage
 import keiyoushi.utils.firstInstanceOrNull
 import keiyoushi.utils.parseAs
+import keiyoushi.utils.parseCount
 import keiyoushi.utils.toJsonElement
 import kotlinx.serialization.json.JsonElement
 import okhttp3.HttpUrl
@@ -109,28 +112,48 @@ abstract class FastScan : KeiSource() {
         fetchDetails: Boolean,
         fetchChapters: Boolean,
     ): SMangaUpdate {
-        val document = client.get(getMangaUrl(manga), Fetch.DOCUMENT).asJsoup()
+        val document = if (fetchDetails || fetchChapters) {
+            client.get(getMangaUrl(manga), Fetch.DOCUMENT).asJsoup()
+        } else {
+            null
+        }
         return SMangaUpdate(
-            manga = parseMangaDetails(document, manga),
-            chapters = parseChapterList(document),
+            manga = {
+                if (fetchDetails && document != null) parseMangaDetails(document, manga) else manga
+            },
+            chapters = {
+                if (fetchChapters && document != null) parseChapterList(document) else chapters
+            },
         )
     }
 
     private fun parseMangaDetails(document: Document, manga: SManga): SManga = SManga.create().apply {
         setUrlWithoutDomain(manga.url)
         title = document.selectFirst(".book_detail .book_other h1")!!.text()
-        author = document.selectFirst("P:contains(Tác giả) + p")?.text()
-        genres = document.select(".book_other ul.list01 a").map { it.text() }
-        description = document.select(".story-detail-info")
-            .joinToString("\n\n") { container ->
-                val blocks = container.select("p")
-                if (blocks.isNotEmpty()) blocks.joinToString("\n\n") { it.wholeText().trim() } else container.wholeText().trim()
-            }
+        author = document.infoValue("Tác giả")
+        genres = document.select(".book_other ul.list01 a").map { it.text().trim() }
+            .filter { it.isNotEmpty() }
+        originalLanguage = genres.firstNotNullOfOrNull { comicTypeLanguage(it) }
+        description = MarkdownDescription.Builder()
+            .description(document.selectFirst(".story-detail-info"))
+            .build()
         status = parseStatus(document.selectFirst("li.status p.col-xs-9")?.text())
+        stats = SManga.Stats(
+            views = document.infoValue("Lượt xem")?.parseCount(),
+            likes = document.infoValue("Lượt thích")?.parseCount(),
+            followers = document.infoValue("Lượt theo dõi")?.parseCount(),
+        )
         thumbnailUrl = document.selectFirst(".book_info .book_avatar img")?.let { img ->
             img.absUrl("data-src").ifEmpty { img.absUrl("src") }
         }
     }
+
+    private fun Document.infoValue(label: String): String? = select("ul.list-info li")
+        .firstOrNull { it.selectFirst("p.name")?.text()?.trim() == label }
+        ?.selectFirst("p:not(.name)")
+        ?.text()
+        ?.trim()
+        ?.takeIf { it.isNotEmpty() }
 
     private fun parseStatus(statusText: String?): SManga.Status = when {
         statusText == null -> SManga.Status.UNKNOWN
@@ -149,8 +172,11 @@ abstract class FastScan : KeiSource() {
         val chapterLink = element.selectFirst(".name-chap a[href]")!!
         setUrlWithoutDomain(chapterLink.absUrl("href"))
         name = chapterLink.text()
+        number = chapterNumberRegex.find(name)?.groupValues?.get(1)?.toDoubleOrNull() ?: Double.NaN
         dateUpload = parseDate(element.selectFirst(".time-chap")?.text())
     }
+
+    private val chapterNumberRegex = Regex("""(?i)chương\s*([0-9]+(?:\.[0-9]+)?)""")
 
     // ============================== Pages =================================
 
