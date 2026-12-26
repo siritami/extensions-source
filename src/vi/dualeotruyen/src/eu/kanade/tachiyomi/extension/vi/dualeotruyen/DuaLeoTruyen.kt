@@ -15,6 +15,7 @@ import keiyoushi.source.model.SMangaUpdate
 import keiyoushi.source.model.getUrlWithoutDomain
 import keiyoushi.utils.MarkdownDescription
 import keiyoushi.utils.asJsoup
+import keiyoushi.utils.comicTypeLanguage
 import keiyoushi.utils.firstInstanceOrNull
 import keiyoushi.utils.parseAs
 import keiyoushi.utils.parseCount
@@ -91,25 +92,55 @@ abstract class DuaLeoTruyen : KeiSource() {
         fetchDetails: Boolean,
         fetchChapters: Boolean,
     ): SMangaUpdate {
-        val document = client.get(getMangaUrl(manga), Fetch.DOCUMENT).asJsoup()
+        val document = if (fetchDetails || fetchChapters) {
+            client.get(getMangaUrl(manga), Fetch.DOCUMENT).asJsoup()
+        } else {
+            null
+        }
         return SMangaUpdate(
-            manga = mangaDetailsParse(document, manga),
-            chapters = chapterListParse(document),
+            manga = {
+                if (fetchDetails && document != null) mangaDetailsParse(document, manga) else manga
+            },
+            chapters = {
+                if (fetchChapters && document != null) {
+                    chapterListParse(document, scanlatorsFrom(document))
+                } else {
+                    chapters
+                }
+            },
         )
     }
+
+    private fun scanlatorsFrom(document: Document): List<String> = document.infoItem("Nhóm dịch")
+        ?.split(",")
+        ?.map { it.trim() }
+        ?.filter { it.isNotEmpty() }
+        .orEmpty()
 
     private fun mangaDetailsParse(document: Document, manga: SManga): SManga = SManga(
         url = manga.url,
         title = document.selectFirst(".box_info_right h1")!!.text(),
     ).apply {
-        altTitles = document.infoItem("Tên Khác")?.split(",").orEmpty()
+        altTitles = document.infoItem("Tên Khác")?.split(",")
+            ?.map { it.trim() }
+            ?.filter { it.isNotEmpty() && !it.equals(title, ignoreCase = true) }
+            .orEmpty()
         stats = SManga.Stats(
             views = document.infoItem("Lượt xem")?.parseCount(),
             followers = document.infoItem("Lượt theo dõi")?.parseCount(),
         )
-        extraInfo = listOf(SManga.ExtraInfo("Nhóm dịch", document.infoItem("Nhóm dịch")))
+        extraInfo = listOfNotNull(
+            scanlatorsFrom(document).takeIf { it.isNotEmpty() }
+                ?.let { SManga.ExtraInfo("Nhóm dịch", it) },
+        )
         genres = document.select(".list-tag-story a")
-            .map { it.text() }
+            .map { it.text().trim() }
+            .filter { it.isNotEmpty() }
+            .distinct()
+        originalLanguage = genres.firstNotNullOfOrNull { comicTypeLanguage(it) }
+        if (genres.any { it.equals("Hentai", ignoreCase = true) || it == "18+" }) {
+            contentRating = SManga.ContentRating.Adults
+        }
         description = MarkdownDescription.Builder()
             .description(document.selectFirst(".story-detail-info"))
             .build()
@@ -132,16 +163,21 @@ abstract class DuaLeoTruyen : KeiSource() {
         }
     }
 
-    private fun chapterListParse(document: Document): List<SChapter> = document
+    private fun chapterListParse(document: Document, scanlators: List<String>): List<SChapter> = document
         .select(".chapter-item")
         .map { element ->
             val linkElement = element.selectFirst(".chap_name a")!!
-            SChapter(
+            val chapter = SChapter(
                 url = getUrlWithoutDomain(linkElement.absUrl("href")),
                 name = linkElement.text(),
                 dateUpload = parseDate(element.selectFirst(".chap_update")?.text()),
             )
+            chapter.number = chapterNumberRegex.find(chapter.name)?.groupValues?.get(1)?.toDoubleOrNull() ?: Double.NaN
+            chapter.scanlators = scanlators
+            chapter
         }
+
+    private val chapterNumberRegex = Regex("""(?i)chapter\s*([0-9]+(?:\.[0-9]+)?)""")
 
     private fun parseDate(dateStr: String?): Long = dateFormat.tryParseDate(dateStr, dateZone)
 
