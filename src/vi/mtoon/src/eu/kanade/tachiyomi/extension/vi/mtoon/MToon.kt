@@ -42,8 +42,6 @@ abstract class MToon :
 
     private val adultContent: Boolean get() = preferences.getBoolean(PREF_ADULT, false)
 
-    // ============================== Client ================================
-
     override fun OkHttpClient.Builder.configureClient(): OkHttpClient.Builder = rateLimit(3)
 
     private val supabaseHeaders: Headers
@@ -54,8 +52,6 @@ abstract class MToon :
             .build()
 
     private fun supabase(table: String): HttpUrl = "$SUPABASE_URL/rest/v1/$table".toHttpUrl()
-
-    // ============================== Popular ===============================
 
     override suspend fun getPopularMangaList(page: Int): MangasPage = fetchComics().sortedFor("views").toMangaPage()
 
@@ -69,7 +65,6 @@ abstract class MToon :
         else -> sortedByDescending { Instant.tryParse(it.lastChapterAt) }
     }
 
-    // Lists are is_explicit=false (normal) or is_adult=true (18+), like the site's Truyện and 18+ tabs.
     private suspend fun fetchComics(adult: Boolean = adultContent): List<ComicDto> {
         val url = supabase("comics").newBuilder()
             .addQueryParameter("select", LIST_SELECT)
@@ -91,11 +86,7 @@ abstract class MToon :
         return client.get(url, supabaseHeaders, Fetch.XHR).parseAs<List<ComicDto>>()
     }
 
-    // ============================== Latest ================================
-
     override suspend fun getLatestMangaList(page: Int): MangasPage = fetchComics().sortedFor("updated").toMangaPage()
-
-    // ============================== Search ================================
 
     override suspend fun getSearchMangaList(page: Int, query: String, filters: FilterList): MangasPage {
         val content = filters.firstInstanceOrNull<ContentFilter>()?.toUriPart() ?: "all"
@@ -154,8 +145,6 @@ abstract class MToon :
     }
 
     private fun ComicDto.matchesTags(selected: List<String>): Boolean = selected.isEmpty() || tagsList.map { it.lowercase() }.containsAll(selected)
-
-    // ============================== Filters ===============================
 
     override val supportsFilterFetching get() = true
 
@@ -220,8 +209,6 @@ abstract class MToon :
         )
     }
 
-    // ============================== Details ===============================
-
     override suspend fun getMangaUpdate(
         manga: SManga,
         chapters: List<SChapter>,
@@ -275,18 +262,13 @@ abstract class MToon :
 
     override fun getMangaUrl(manga: SManga): String = "$baseUrl/truyen/${manga.url}"
 
-    // ============================== Related ===============================
-
     override val supportsRelatedMangas get() = true
 
-    // "Gợi ý cho bạn" is the 4 latest-updated comics of the normal list, excluding the current one.
     override suspend fun getRelatedMangaList(manga: SManga): List<SManga> = fetchComics(adult = false)
         .filter { it.slug != manga.url }
         .sortedFor("updated")
         .take(RELATED_LIMIT)
         .map { it.toSManga() }
-
-    // ============================== Pages =================================
 
     override suspend fun getPageList(chapter: SChapter): List<Page> {
         val chapterId = chapter.memo["chapter_id"]?.stringOrNull ?: resolveChapterId(chapter)
@@ -320,13 +302,12 @@ abstract class MToon :
         return client.get(url, supabaseHeaders, Fetch.XHR).parseAs<List<IdDto>>().first().id
     }
 
-    // ============================== Settings ==============================
 
     override fun setupPreferenceScreen(screen: PreferenceScreen) {
         CheckBoxPreference(screen.context).apply {
             key = PREF_ADULT
             title = "Bật nội dung 18+"
-            summary = "Chỉ dùng danh sách truyện 18+ cho Mới cập nhật, Phổ biến, Tìm kiếm và Bộ lọc, giống mục 18+ trên mtoon.win."
+            summary = "Hiện thị nội dung người lớn"
             setDefaultValue(false)
         }.let(screen::addPreference)
     }
