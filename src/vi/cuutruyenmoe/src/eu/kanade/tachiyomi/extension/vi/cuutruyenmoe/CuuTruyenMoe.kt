@@ -16,6 +16,7 @@ import keiyoushi.source.model.Page
 import keiyoushi.source.model.SChapter
 import keiyoushi.source.model.SManga
 import keiyoushi.source.model.SMangaUpdate
+import keiyoushi.source.model.getUrlWithoutDomain
 import keiyoushi.utils.MarkdownDescription
 import keiyoushi.utils.asJsoup
 import keiyoushi.utils.comicTypeLanguage
@@ -66,11 +67,11 @@ abstract class CuuTruyenMoe :
     private fun parseMangaPage(document: Document, page: Int): MangasPage {
         val mangaList = document.select("div.manga-vertical").map { element ->
             val linkElement = element.selectFirst("div.p-2 a")!!
-            SManga.create().apply {
-                setUrlWithoutDomain(linkElement.absUrl("href"))
-                title = linkElement.text()
-                thumbnailUrl = element.selectFirst("div.cover")?.extractBackgroundImage()
-            }
+            SManga(
+                url = getUrlWithoutDomain(linkElement.absUrl("href")),
+                title = linkElement.text(),
+                thumbnailUrl = element.selectFirst("div.cover")?.extractBackgroundImage(),
+            )
         }
 
         val hasNextPage = document.selectFirst("a[href*='page=${page + 1}']") != null
@@ -129,9 +130,9 @@ abstract class CuuTruyenMoe :
     }
 
     private fun parseMangaDetails(document: Document, url: String): SManga {
-        val title = document.selectFirst("span.grow.text-lg")!!.text().trim()
+        val title = document.selectFirst("span.grow.text-lg")!!.text()
         val genres = document.infoRow("Thể loại:")?.select("a")
-            ?.map { it.text().trim() }
+            ?.map { it.text() }
             ?.filter { it.isNotEmpty() }
             .orEmpty()
         val team = parseTeam(document)
@@ -161,7 +162,7 @@ abstract class CuuTruyenMoe :
             ),
             extraInfo = listOfNotNull(
                 team.takeIf { it.isNotEmpty() }?.let { SManga.ExtraInfo("Nhóm dịch", it) },
-                document.infoRow("Code:")?.selectFirst("span.font-bold")?.text()?.trim()
+                document.infoRow("Code:")?.selectFirst("span.font-bold")?.text()
                     ?.takeIf { it.isNotEmpty() }
                     ?.let { SManga.ExtraInfo("Code", it) },
                 document.infoRow("Lần cuối:")?.selectFirst("span.timeago[datetime]")?.attr("datetime")
@@ -174,7 +175,7 @@ abstract class CuuTruyenMoe :
 
     private fun parseTeam(document: Document): List<String> = document.infoRow("Nhóm dịch:")
         ?.select("a")
-        ?.map { it.text().trim() }
+        ?.map { it.text() }
         ?.filter { it.isNotEmpty() }
         .orEmpty()
 
@@ -209,11 +210,11 @@ abstract class CuuTruyenMoe :
         return relatedSection.select("div.flex.gap-2.w-full").mapNotNull { card ->
             val link = card.selectFirst("a[href*=/truyen/]") ?: return@mapNotNull null
 
-            SManga.create().apply {
-                setUrlWithoutDomain(link.absUrl("href"))
-                title = link.text()
-                thumbnailUrl = card.selectFirst("div.cover-sm")?.extractBackgroundImage()
-            }
+            SManga(
+                url = getUrlWithoutDomain(link.absUrl("href")),
+                title = link.text(),
+                thumbnailUrl = card.selectFirst("div.cover-sm")?.extractBackgroundImage(),
+            )
         }.distinctBy { it.url }
     }
 
@@ -222,17 +223,17 @@ abstract class CuuTruyenMoe :
             ?.textOrNull()
             ?: return@mapNotNull null
 
-        SChapter.create().apply {
-            setUrlWithoutDomain(chapterElement.absUrl("href"))
-            name = chapterName
-            number = CHAPTER_NUMBER_REGEX.find(chapterName)?.groupValues?.get(1)?.toDoubleOrNull() ?: Double.NaN
-            this.scanlators = scanlators
-            dateUpload = dateFormat.tryParseDateTime(chapterElement.selectFirst("span.timeago[datetime]")?.attr("datetime"), zone)
+        SChapter(
+            url = getUrlWithoutDomain(chapterElement.absUrl("href")),
+            name = chapterName,
+            number = CHAPTER_NUMBER_REGEX.find(chapterName)?.groupValues?.get(1)?.toDoubleOrNull() ?: Double.NaN,
+            scanlators = scanlators,
+            dateUpload = dateFormat.tryParseDateTime(chapterElement.selectFirst("span.timeago[datetime]")?.attr("datetime"), zone),
             stats = SChapter.Stats(
                 views = chapterElement.selectFirst(".abbreviation-number")
                     ?.let { it.attr("abbreviation").toLongOrNull() ?: it.text().parseCount() },
-            )
-        }
+            ),
+        )
     }.distinctBy { it.url }
 
     override suspend fun getPageList(chapter: SChapter): List<Page> = getDocument(getChapterUrl(chapter))
