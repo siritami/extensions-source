@@ -123,8 +123,7 @@ class ChapterData(
     val story: StoryInfo,
     val chapters: List<Chapter>,
 ) {
-    fun toSChapters(scanlators: List<String>): List<SChapter> =
-        chapters.map { it.toSChapter(story.slug, scanlators) }
+    fun toSChapters(scanlators: List<String>): List<SChapter> = chapters.map { it.toSChapter(story.slug, scanlators) }
 }
 
 @Serializable
