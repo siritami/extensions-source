@@ -142,7 +142,7 @@ abstract class LorangeTeam : KeiSource() {
             .mapNotNull { it.textOrNull() }
             .distinct()
         originalLanguage = comicTypeLanguage(infoValue("Loại truyện"))
-        if (genres.any { it in ADULT_GENRES }) contentRating = SManga.ContentRating.Adults
+        if (genres.any { it in adultGenres }) contentRating = SManga.ContentRating.Adults
         stats = SManga.Stats(views = infoValue("Lượt xem")?.parseCount())
         rating = infoValue("Đánh giá")?.let { text ->
             ratingRegex.find(text)?.groupValues?.let { values ->
@@ -170,7 +170,7 @@ abstract class LorangeTeam : KeiSource() {
     }
 
     private val ratingRegex = Regex("""([0-9]+(?:[.,][0-9]+)?)\s*\(\s*([0-9.,]+)\s*bình chọn\)""")
-    private val ADULT_GENRES = setOf("Adult", "Smut", "18+", "19+", "Hentai")
+    private val adultGenres = setOf("Adult", "Smut", "18+", "19+", "Hentai")
 
     private fun Document.toSChapters(): List<SChapter> = select("section:has(h2:contains(Danh sách chương)) a[href*=/chuong/]").map { link ->
         SChapter.create().apply {
