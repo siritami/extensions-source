@@ -16,9 +16,12 @@ import keiyoushi.source.model.Page
 import keiyoushi.source.model.SChapter
 import keiyoushi.source.model.SManga
 import keiyoushi.source.model.SMangaUpdate
+import keiyoushi.utils.MarkdownDescription
+import keiyoushi.utils.comicTypeLanguage
 import keiyoushi.utils.firstInstanceOrNull
 import keiyoushi.utils.getPreferences
 import keiyoushi.utils.parseAs
+import keiyoushi.utils.parseCount
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
@@ -119,22 +122,43 @@ abstract class KiraKira :
         fetchDetails: Boolean,
         fetchChapters: Boolean,
     ): SMangaUpdate {
+        if (!fetchDetails && !fetchChapters) return SMangaUpdate(manga = manga, chapters = chapters)
         val slug = extractComicSlug(manga.url) ?: throw Exception("Không tìm thấy mã truyện")
         val payload = client.get("$apiUrl/comics/$slug", apiHeaders, Fetch.XHR).parseAs<ComicDetailsDto>()
 
-        val updatedManga = SManga.create().apply {
-            setUrlWithoutDomain("/comics/$slug")
-            title = payload.title
-            thumbnailUrl = payload.thumbnail?.ifBlank { null } ?: payload.bannerImageUrl?.ifBlank { null }
-            author = payload.authors
-            status = parseStatus(payload.status)
-            genres = payload.genres.mapNotNull { it.name }
-            description = payload.description
+        val updatedManga = if (fetchDetails) {
+            SManga.create().apply {
+                setUrlWithoutDomain("/comics/$slug")
+                title = payload.title
+                thumbnailUrl = payload.thumbnail?.ifBlank { null } ?: payload.bannerImageUrl?.ifBlank { null }
+                banner = payload.bannerImageUrl?.ifBlank { null }
+                author = payload.authors
+                status = parseStatus(payload.status)
+                genres = payload.genres.mapNotNull { it.name }
+                originalLanguage = comicTypeLanguage(payload.type) ?: genres.firstNotNullOfOrNull { comicTypeLanguage(it) }
+                description = MarkdownDescription.Builder()
+                    .description(payload.description)
+                    .build()
+                altTitles = payload.otherNames
+                    .map { it.trim() }
+                    .filter { it.isNotEmpty() && !it.equals(payload.title.trim(), ignoreCase = true) }
+                    .distinct()
+                stats = SManga.Stats(
+                    views = payload.totalViews,
+                    followers = payload.followers?.parseCount(),
+                )
+                extraInfo = listOfNotNull(
+                    payload.translatorNames().takeIf { it.isNotEmpty() }
+                        ?.let { SManga.ExtraInfo("Nhóm dịch", it) },
+                )
+            }
+        } else {
+            manga
         }
 
         return SMangaUpdate(
-            manga = updatedManga,
-            chapters = parseChapters(payload, slug),
+            manga = { updatedManga },
+            chapters = { if (fetchChapters) parseChapters(payload, slug) else chapters },
         )
     }
 
@@ -150,16 +174,26 @@ abstract class KiraKira :
 
     private fun parseChapters(payload: ComicDetailsDto, slug: String): List<SChapter> {
         val autoUnlock = isAutoUnlockEnabled
+        val scanlators = payload.translatorNames()
 
         return payload.chapters.mapNotNull { chapter ->
             val chapterId = chapter.id ?: return@mapNotNull null
             val chapterTitle = chapter.name ?: return@mapNotNull null
             val isLocked = (chapter.coinPrice ?: 0) > 0
+            val unlockInstant = chapter.unlockAt?.let(Instant::parseOrNull)
             val unlockDate = chapter.unlockAt?.let(::formatUnlockDate)
             val chapterDate = chapter.unlockAt?.let(::parseDate) ?: 0L
 
             SChapter.create().apply {
-                name = if (autoUnlock) chapterTitle else buildChapterName(chapterTitle, isLocked, unlockDate)
+                name = chapterTitle
+                number = chapterNumberRegex.find(chapterTitle)?.groupValues?.get(1)?.toDoubleOrNull() ?: Double.NaN
+                this.scanlators = scanlators
+                stats = SChapter.Stats(views = chapter.views)
+                if (isLocked && !autoUnlock) {
+                    contentAccess = unlockInstant?.let { SChapter.ContentAccess.Scheduled(it) }
+                        ?: SChapter.ContentAccess.Locked
+                    note = unlockDate?.let { "Mở khóa: $it" }
+                }
                 val chapterUrl = buildString {
                     append("/chapters/$slug/$chapterId")
                     if (isLocked && !autoUnlock) {
@@ -172,20 +206,7 @@ abstract class KiraKira :
         }
     }
 
-    private fun buildChapterName(chapterName: String, isLocked: Boolean, unlockDate: String?): String {
-        if (!isLocked) return chapterName
-
-        return buildString {
-            append("\uD83D\uDD12")
-            append(" ")
-            append(chapterName)
-            if (unlockDate != null) {
-                append(" [Mở khóa: ")
-                append(unlockDate)
-                append("]")
-            }
-        }
-    }
+    private val chapterNumberRegex = Regex("""(?i)(?:chapter|chương|chuong|chap)\s*([0-9]+(?:\.[0-9]+)?)""")
 
     private fun formatUnlockDate(dateText: String): String? = Instant.parseOrNull(dateText)?.let {
         unlockLabelDateFormat.format(JavaInstant.ofEpochMilli(it.toEpochMilliseconds()).atZone(dateZone))

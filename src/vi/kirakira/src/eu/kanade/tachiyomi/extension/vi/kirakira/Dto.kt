@@ -44,8 +44,29 @@ class ComicDetailsDto(
     val description: String? = null,
     val authors: String? = null,
     val status: String? = null,
+    val type: String? = null,
     val genres: List<GenreDto> = emptyList(),
+    @SerialName("other_names") val otherNames: List<String> = emptyList(),
+    @SerialName("total_views") val totalViews: Long? = null,
+    val followers: String? = null,
+    val author: AuthorDto? = null,
+    private val uploader: UploaderDto? = null,
     val chapters: List<ChapterDto> = emptyList(),
+) {
+    fun translatorNames(): List<String> = listOfNotNull(
+        author?.name?.takeIf { it.isNotBlank() },
+        uploader?.fullName?.takeIf { it.isNotBlank() },
+    ).distinct()
+}
+
+@Serializable
+class AuthorDto(
+    val name: String? = null,
+)
+
+@Serializable
+class UploaderDto(
+    val fullName: String? = null,
 )
 
 @Serializable
@@ -70,6 +91,7 @@ class ChapterDto(
     val name: String? = null,
     val coinPrice: Int? = null,
     val unlockAt: String? = null,
+    val views: Long? = null,
 )
 
 @Serializable
