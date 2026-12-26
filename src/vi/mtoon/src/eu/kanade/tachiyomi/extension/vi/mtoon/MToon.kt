@@ -153,8 +153,7 @@ abstract class MToon :
         return if (matchAny) selected.any { it in comicGenres } else comicGenres.containsAll(selected)
     }
 
-    private fun ComicDto.matchesTags(selected: List<String>): Boolean =
-        selected.isEmpty() || tagsList.map { it.lowercase() }.containsAll(selected)
+    private fun ComicDto.matchesTags(selected: List<String>): Boolean = selected.isEmpty() || tagsList.map { it.lowercase() }.containsAll(selected)
 
     // ============================== Filters ===============================
 

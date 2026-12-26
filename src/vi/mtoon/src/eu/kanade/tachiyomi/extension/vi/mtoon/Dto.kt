@@ -83,7 +83,7 @@ val ComicDto.hashtags: List<String>
     get() = (
         genresList.map { "#${it.replace(WHITESPACE, "")}" } +
             tagsList.map { "#$it" }
-    ).distinct()
+        ).distinct()
 
 val ComicDto.types: List<String>
     get() {
