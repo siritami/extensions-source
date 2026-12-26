@@ -17,14 +17,15 @@ import keiyoushi.utils.comicTypeLanguage
 import keiyoushi.utils.firstInstanceOrNull
 import keiyoushi.utils.parseAs
 import keiyoushi.utils.toJsonElement
+import keiyoushi.utils.tryParseDate
 import kotlinx.serialization.json.JsonElement
 import okhttp3.HttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrl
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.OkHttpClient
 import okhttp3.Response
 import org.jsoup.nodes.Document
 import org.jsoup.nodes.Element
-import java.time.LocalDate
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 import java.util.Locale
@@ -95,73 +96,82 @@ abstract class MeoSua : KeiSource() {
 
     private fun mangaFromElement(element: Element): SManga {
         val titleLink = element.selectFirst("h3 a[href*=\"/truyen/\"]")!!
-        val mangaUrl = titleLink.absUrl("href").substringBefore("?")
+        val href = titleLink.absUrl("href")
 
-        return SManga.create().apply {
-            title = titleLink.text()
-            setUrlWithoutDomain(mangaUrl)
-            thumbnailUrl = element.selectFirst("img")?.let(::imageUrlFromElement)
-        }
+        return SManga(
+            url = href.toHttpUrlOrNull()?.encodedPath ?: href,
+            title = titleLink.text(),
+            thumbnailUrl = element.selectFirst("img")?.let(::imageUrlFromElement),
+        )
     }
 
     // ============================== Details ===============================
 
-    private fun parseMangaDetails(document: Document, manga: SManga): SManga = SManga.create().apply {
-        setUrlWithoutDomain(manga.url)
-        title = document.selectFirst(
+    private fun parseMangaDetails(document: Document, url: String): SManga {
+        val title = document.selectFirst(
             "h2#category-title, section#single-block h2, #single-block h2.uk-margin-remove-top, h2.uk-margin-remove-top",
         )!!.text()
-        thumbnailUrl = document.selectFirst(".single-thumb img")?.absUrl("src")
-        status = document.selectFirst(".tab-story [uk-icon=\"icon: file-edit\"]")
-            ?.parent()
-            ?.text()
-            ?.let(::parseStatus)
-            ?: SManga.Status.UNKNOWN
-        genres = document.select(".tab-story a[href*=\"/the-loai/\"]")
-            .map { it.text().trim() }
+        val genres = document.select(".tab-story a[href*=\"/the-loai/\"]")
+            .map { it.text() }
             .filter { it.isNotEmpty() }
             .distinct()
-        originalLanguage = genres.firstNotNullOfOrNull { comicTypeLanguage(it) }
-        if (genres.any { it in adultGenres }) contentRating = SManga.ContentRating.Adults
         val infoBlock = document.select("div.uk-margin-small-top")
             .firstOrNull { it.text().contains("Tên khác") || it.selectFirst("a[href*=/nhom/]") != null }
         val infoText = infoBlock?.text().orEmpty()
-        altTitles = altTitleRegex.find(infoText)?.groupValues?.get(1)
+        val altTitles = altTitleRegex.find(infoText)?.groupValues?.get(1)
             ?.split(',', '|')
             ?.map { it.trim() }
             ?.filter { it.isNotEmpty() && !it.equals(title, ignoreCase = true) }
             ?.distinct()
             .orEmpty()
         val scanlators = infoBlock?.select("a[href*=/nhom/]")
-            ?.mapNotNull { it.text().trim().takeIf(String::isNotEmpty) }
+            ?.mapNotNull { it.text().takeIf(String::isNotEmpty) }
             ?.distinct()
             .orEmpty()
-        extraInfo = listOfNotNull(
-            scanlators.takeIf { it.isNotEmpty() }?.let { SManga.ExtraInfo("Nhóm dịch", it) },
-        )
         val metaText = document.selectFirst(".uk-text-secondary")?.text().orEmpty()
-        stats = SManga.Stats(views = parseCompactNumber(metaText))
-        chapterCountRegex.find(metaText)?.groupValues?.get(1)?.let { count ->
-            extraInfo = extraInfo + SManga.ExtraInfo("Số chương", count)
-        }
+        val chapterCount = chapterCountRegex.find(metaText)?.groupValues?.get(1)
         val voteText = document.selectFirst("#vote-desc")?.text().orEmpty()
-        voteRegex.find(voteText)?.groupValues?.let { values ->
+        val rating = voteRegex.find(voteText)?.groupValues?.let { values ->
             val score = values[1].replace(',', '.').toDoubleOrNull()
             val votes = values[2].replace(".", "").toIntOrNull()
             if (score != null && score > 0 && (votes ?: 0) > 0) {
-                rating = SManga.Rating.of(score, 5, votes)
+                SManga.Rating.of(score, 5, votes)
+            } else {
+                null
             }
         }
-        description = MarkdownDescription.Builder()
-            .description(
-                document.selectFirst(".tab-story .hide-long-text p")
-                    ?.text()
-                    ?.ifEmpty {
-                        document.selectFirst(".tab-story h3:contains(Tóm tắt) + p")
-                            ?.text()
-                    },
-            )
-            .build()
+        val status = document.selectFirst(".tab-story [uk-icon=\"icon: file-edit\"]")
+            ?.parent()
+            ?.text()
+            ?.let(::parseStatus)
+            ?: SManga.Status.UNKNOWN
+
+        return SManga(
+            url = url,
+            title = title,
+            altTitles = altTitles,
+            thumbnailUrl = document.selectFirst(".single-thumb img")?.absUrl("src"),
+            genres = genres,
+            originalLanguage = genres.firstNotNullOfOrNull { comicTypeLanguage(it) },
+            contentRating = if (genres.any { it in adultGenres }) SManga.ContentRating.Adults else null,
+            status = status,
+            description = MarkdownDescription.Builder()
+                .description(
+                    document.selectFirst(".tab-story .hide-long-text p")
+                        ?.text()
+                        ?.ifEmpty {
+                            document.selectFirst(".tab-story h3:contains(Tóm tắt) + p")
+                                ?.text()
+                        },
+                )
+                .build(),
+            rating = rating,
+            stats = SManga.Stats(views = parseCompactNumber(metaText)),
+            extraInfo = listOfNotNull(
+                scanlators.takeIf { it.isNotEmpty() }?.let { SManga.ExtraInfo("Nhóm dịch", it) },
+                chapterCount?.let { SManga.ExtraInfo("Số chương", it) },
+            ),
+        )
     }
 
     private fun parseCompactNumber(text: String): Long? {
@@ -196,10 +206,9 @@ abstract class MeoSua : KeiSource() {
                 ?: return null
         }
         val slug = detailUrl.pathSegments.getOrNull(1)?.takeIf { it.isNotEmpty() } ?: return null
-        val manga = SManga.create().apply {
-            setUrlWithoutDomain("/truyen/$slug/")
-        }
-        return getMangaUpdate(manga, emptyList(), true, false).manga()
+        val mangaUrl = "/truyen/$slug/"
+        val document = client.get("$baseUrl$mangaUrl", Fetch.DOCUMENT).asJsoup()
+        return parseMangaDetails(document, mangaUrl).apply { initialized = true }
     }
 
     override suspend fun getMangaUpdate(
@@ -216,7 +225,7 @@ abstract class MeoSua : KeiSource() {
 
         return SMangaUpdate(
             manga = {
-                if (fetchDetails && document != null) parseMangaDetails(document, manga) else manga
+                if (fetchDetails && document != null) parseMangaDetails(document, manga.url) else manga
             },
             chapters = {
                 if (fetchChapters && document != null) fetchChapters(manga, document) else chapters
@@ -269,25 +278,20 @@ abstract class MeoSua : KeiSource() {
         val isLocked = element.selectFirst("[uk-icon=\"icon: lock\"], .uk-text-danger[uk-icon]") != null
         val chapterDate = element.selectFirst(".uk-article-meta [uk-icon=\"icon: calendar\"] + span")?.text()
 
-        return SChapter.create().apply {
-            setUrlWithoutDomain(chapterUrl)
-            name = chapterName
-            number = chapterNumberRegex.find(chapterName)?.groupValues?.get(1)?.toDoubleOrNull() ?: Double.NaN
-            if (isLocked) contentAccess = SChapter.ContentAccess.Locked
-            dateUpload = parseDate(chapterDate)
-        }
+        return SChapter(
+            url = chapterUrl.toHttpUrlOrNull()?.encodedPath ?: chapterUrl,
+            name = chapterName,
+            number = chapterNumberRegex.find(chapterName)?.groupValues?.get(1)?.toDoubleOrNull() ?: Double.NaN,
+            dateUpload = parseDate(chapterDate),
+            contentAccess = if (isLocked) SChapter.ContentAccess.Locked else SChapter.ContentAccess.Open,
+        )
     }
 
     private val chapterNumberRegex = Regex("""(?i)chap\s*([0-9]+(?:\.[0-9]+)?)""")
 
     private fun parseDate(date: String?): Long {
         if (date == null) return 0L
-        return runCatching {
-            LocalDate.parse(date, dateFormat)
-                .atStartOfDay(dateZone)
-                .toInstant()
-                .toEpochMilli()
-        }.getOrDefault(0L)
+        return dateFormat.tryParseDate(date, dateZone)
     }
 
     private fun parseStatus(statusText: String): SManga.Status {
@@ -362,22 +366,23 @@ abstract class MeoSua : KeiSource() {
                 ?: link.selectFirst("img[alt]")?.attr("alt")?.removePrefix("Ảnh truyện ")
                 ?: return@mapNotNull null
 
-            SManga.create().apply {
-                setUrlWithoutDomain(link.absUrl("href"))
-                this.title = title
-                thumbnailUrl = link.selectFirst("img")?.let(::imageUrlFromElement)
-            }
+            val href = link.absUrl("href")
+            SManga(
+                url = href.toHttpUrlOrNull()?.encodedPath ?: href,
+                title = title,
+                thumbnailUrl = link.selectFirst("img")?.let(::imageUrlFromElement),
+            )
         }.distinctBy { it.url }
     }
 
     private val lockedChapterMessage =
         "Vui lòng đăng nhập vào tài khoản phù hợp bằng webview để xem chương này"
 
-    private val chapterNameRegex = Regex("chap\\s*\\d+(?:\\.\\d+)?", RegexOption.IGNORE_CASE)
-    private val chapterWordRegex = Regex("chap", RegexOption.IGNORE_CASE)
-    private val chapterPageRegex = Regex("[?&]trang=(\\d+)")
-    private val multiSpaceRegex = Regex("\\s+")
-    private val placeholderImageRegex = Regex("/wp-content/uploads/\\d{4}/\\d{2}/(?:0|999)\\.webp$", RegexOption.IGNORE_CASE)
+    private val chapterNameRegex = Regex("""chap\s*\d+(?:\.\d+)?""", RegexOption.IGNORE_CASE)
+    private val chapterWordRegex = Regex("""chap""", RegexOption.IGNORE_CASE)
+    private val chapterPageRegex = Regex("""[?&]trang=(\d+)""")
+    private val multiSpaceRegex = Regex("""\s+""")
+    private val placeholderImageRegex = Regex("""/wp-content/uploads/\d{4}/\d{2}/(?:0|999)\.webp$""", RegexOption.IGNORE_CASE)
     private val dateFormat = DateTimeFormatter.ofPattern("dd/MM/yyyy", Locale.ROOT)
     private val dateZone = ZoneId.of("Asia/Ho_Chi_Minh")
 }
