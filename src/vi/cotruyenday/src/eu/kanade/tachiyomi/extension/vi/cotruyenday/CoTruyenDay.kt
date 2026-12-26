@@ -22,8 +22,6 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
 import kotlinx.serialization.json.JsonElement
-import kotlinx.serialization.json.buildJsonObject
-import kotlinx.serialization.json.put
 import okhttp3.HttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.OkHttpClient
@@ -105,11 +103,9 @@ abstract class CoTruyenDay : KeiSource() {
             ?.let { url.pathSegments[url.pathSegments.indexOf(it) - 1] }
             ?: url.pathSegments.last()
         val id = slug.substringAfterLast("-").toLongOrNull() ?: return null
-        val manga = SManga.create().apply {
-            this.url = id.toString()
-            memo = buildJsonObject { put("mangaSlug", slug) }
-        }
-        return getMangaUpdate(manga, emptyList(), fetchDetails = true, fetchChapters = false).manga()
+        val detail = client.get("${apiBase()}/manga/$id", Fetch.XHR)
+            .use { it.parseAs<DetailResponse>() }.data
+        return detail.toSManga(id.toString()).apply { initialized = true }
     }
 
     // =========================== Manga Details ============================
