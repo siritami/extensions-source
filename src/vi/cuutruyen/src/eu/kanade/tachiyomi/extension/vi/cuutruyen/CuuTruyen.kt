@@ -94,8 +94,10 @@ abstract class CuuTruyen :
     override suspend fun getMangaByUrl(url: HttpUrl): SManga? {
         if (url.host != baseUrl.toHttpUrl().host || url.pathSegments.firstOrNull() != "mangas") return null
         val mangaId = url.pathSegments.getOrNull(1)?.toIntOrNull() ?: return null
-        val manga = SManga.create().apply { this.url = mangaId.toString() }
-        return getMangaUpdate(manga, emptyList(), true, false).manga()
+        val detail = client.get("$baseUrl/api/v2/mangas/$mangaId", Fetch.XHR)
+            .parseAs<MangaDetailResponse>()
+            .data
+        return detail.toSManga(useMobileCover).apply { initialized = true }
     }
 
     override suspend fun getMangaUpdate(
