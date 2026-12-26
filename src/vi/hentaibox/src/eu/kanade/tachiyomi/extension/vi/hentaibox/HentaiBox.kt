@@ -22,6 +22,7 @@ import keiyoushi.utils.tryParseDate
 import kotlinx.serialization.json.JsonElement
 import okhttp3.HttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrl
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import org.jsoup.nodes.Document
 import org.jsoup.nodes.Element
 import java.time.ZoneId
@@ -70,7 +71,7 @@ abstract class HentaiBox : KeiSource() {
     override suspend fun getMangaByUrl(url: HttpUrl): SManga? {
         val segments = url.pathSegments
         if (url.host != baseUrl.toHttpUrl().host || segments.size < 2 || segments[0] != "truyen" || segments[1].isEmpty()) return null
-        val manga = SManga.create().apply { this.url = "/truyen/${segments[1]}" }
+        val manga = SManga(url = "/truyen/${segments[1]}", title = "")
         return getMangaUpdate(manga, emptyList(), fetchDetails = true, fetchChapters = false).manga()
     }
 
@@ -117,52 +118,58 @@ abstract class HentaiBox : KeiSource() {
 
     private suspend fun getMangaList(url: HttpUrl): MangasPage {
         val document = client.get(url, Fetch.DOCUMENT).asJsoup()
-        val mangas = document.select(".cards .card").map { it.toSManga() }
+        val mangas = document.select(".cards .card").mapNotNull { it.toSManga() }
         return MangasPage(mangas, document.selectFirst(".pager a[rel=next]") != null)
     }
 
-    private fun Element.toSManga() = SManga.create().apply {
+    private fun Element.toSManga(): SManga? {
         val link = selectFirst(".card-body h3 a")!!
-        setUrlWithoutDomain(link.absUrl("href"))
-        title = link.text()
-        thumbnailUrl = selectFirst(".card-img img")?.absUrl("src")
+        return SManga(
+            url = link.absUrl("href").toHttpUrlOrNull()?.encodedPath ?: return null,
+            title = link.text(),
+            thumbnailUrl = selectFirst(".card-img img")?.absUrl("src"),
+        )
     }
 
-    private fun Document.toSManga(mangaUrl: String) = SManga.create().apply {
-        url = mangaUrl
-        title = selectFirst(".detail-head h1")!!.text()
-        thumbnailUrl = selectFirst(".detail-cover img")?.absUrl("src")
-        author = fact("Tác giả")?.takeUnless { it == UNKNOWN_AUTHOR }
-        genres = select(".detail-body a.chip, .detail-head a.chip").map { it.text().trim() }
+    private fun Document.toSManga(mangaUrl: String): SManga {
+        val title = selectFirst(".detail-head h1")!!.text()
+        val genres = select(".detail-body a.chip, .detail-head a.chip").map { it.text() }
             .filter { it.isNotEmpty() }
             .distinct()
-        originalLanguage = genres.firstNotNullOfOrNull { comicTypeLanguage(it) }
-        status = when (selectFirst(".detail-head .pill")?.text()?.lowercase()) {
-            "đang tiến hành" -> SManga.Status.ONGOING
-            "hoàn thành" -> SManga.Status.COMPLETED
-            else -> SManga.Status.UNKNOWN
-        }
-        stats = SManga.Stats(views = fact("Lượt xem")?.parseCount())
-        contentRating = SManga.ContentRating.Adults
-        extraInfo = listOfNotNull(
-            fact("Số chương")?.let { SManga.ExtraInfo("Số chương", it) },
-            fact("Cập nhật")?.let { SManga.ExtraInfo("Cập nhật", it) },
+        return SManga(
+            url = mangaUrl,
+            title = title,
+            thumbnailUrl = selectFirst(".detail-cover img")?.absUrl("src"),
+            author = fact("Tác giả")?.takeUnless { it == UNKNOWN_AUTHOR },
+            genres = genres,
+            originalLanguage = genres.firstNotNullOfOrNull { comicTypeLanguage(it) },
+            status = when (selectFirst(".detail-head .pill")?.text()?.lowercase()) {
+                "đang tiến hành" -> SManga.Status.ONGOING
+                "hoàn thành" -> SManga.Status.COMPLETED
+                else -> SManga.Status.UNKNOWN
+            },
+            stats = SManga.Stats(views = fact("Lượt xem")?.parseCount()),
+            contentRating = SManga.ContentRating.Adults,
+            extraInfo = listOfNotNull(
+                fact("Số chương")?.let { SManga.ExtraInfo("Số chương", it) },
+                fact("Cập nhật")?.let { SManga.ExtraInfo("Cập nhật", it) },
+            ),
+            description = MarkdownDescription.Builder()
+                .description(selectFirst(".detail-body .desc")?.text())
+                .build(),
         )
-        description = MarkdownDescription.Builder()
-            .description(selectFirst(".detail-body .desc")?.text())
-            .build()
     }
 
     private fun Document.fact(label: String) = selectFirst(".detail-head .facts li:has(span:containsOwn($label)) b")?.textOrNull()
 
     private fun Document.toSChapters(): List<SChapter> = select("ul.chapters li[data-n]").map { item ->
-        SChapter.create().apply {
-            val link = item.selectFirst("a")!!
-            setUrlWithoutDomain(link.absUrl("href"))
-            name = link.selectFirst(".ch-name")!!.text()
-            number = item.attr("data-n").toDoubleOrNull() ?: Double.NaN
-            dateUpload = parseDate(item.selectFirst(".ch-meta")?.ownText())
-        }
+        val link = item.selectFirst("a")!!
+        SChapter(
+            url = link.absUrl("href").toHttpUrlOrNull()?.encodedPath ?: link.attr("href"),
+            name = link.selectFirst(".ch-name")!!.text(),
+            number = item.attr("data-n").toDoubleOrNull() ?: Double.NaN,
+            dateUpload = parseDate(item.selectFirst(".ch-meta")?.ownText()),
+        )
     }
 
     private fun parseDate(text: String?): Long {
