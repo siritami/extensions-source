@@ -12,8 +12,10 @@ import keiyoushi.source.model.SManga
 import keiyoushi.source.model.SMangaUpdate
 import keiyoushi.utils.MarkdownDescription
 import keiyoushi.utils.asJsoup
+import keiyoushi.utils.comicTypeLanguage
 import keiyoushi.utils.firstInstanceOrNull
 import keiyoushi.utils.parseAs
+import keiyoushi.utils.parseCount
 import keiyoushi.utils.textOrNull
 import keiyoushi.utils.toJsonElement
 import keiyoushi.utils.tryParseDate
@@ -78,8 +80,19 @@ abstract class HentaiBox : KeiSource() {
         fetchDetails: Boolean,
         fetchChapters: Boolean,
     ): SMangaUpdate {
-        val document = client.get(getMangaUrl(manga), Fetch.DOCUMENT).asJsoup()
-        return SMangaUpdate(document.toSManga(manga.url), document.toSChapters())
+        val document = if (fetchDetails || fetchChapters) {
+            client.get(getMangaUrl(manga), Fetch.DOCUMENT).asJsoup()
+        } else {
+            null
+        }
+        return SMangaUpdate(
+            manga = {
+                if (fetchDetails && document != null) document.toSManga(manga.url) else manga
+            },
+            chapters = {
+                if (fetchChapters && document != null) document.toSChapters() else chapters
+            },
+        )
     }
 
     override suspend fun getPageList(chapter: SChapter): List<Page> = client.get(getChapterUrl(chapter), Fetch.DOCUMENT).asJsoup()
@@ -120,12 +133,21 @@ abstract class HentaiBox : KeiSource() {
         title = selectFirst(".detail-head h1")!!.text()
         thumbnailUrl = selectFirst(".detail-cover img")?.absUrl("src")
         author = fact("Tác giả")?.takeUnless { it == UNKNOWN_AUTHOR }
-        genres = select(".detail-head a.chip").map { it.text() }
+        genres = select(".detail-body a.chip, .detail-head a.chip").map { it.text().trim() }
+            .filter { it.isNotEmpty() }
+            .distinct()
+        originalLanguage = genres.firstNotNullOfOrNull { comicTypeLanguage(it) }
         status = when (selectFirst(".detail-head .pill")?.text()?.lowercase()) {
             "đang tiến hành" -> SManga.Status.ONGOING
             "hoàn thành" -> SManga.Status.COMPLETED
             else -> SManga.Status.UNKNOWN
         }
+        stats = SManga.Stats(views = fact("Lượt xem")?.parseCount())
+        contentRating = SManga.ContentRating.Adults
+        extraInfo = listOfNotNull(
+            fact("Số chương")?.let { SManga.ExtraInfo("Số chương", it) },
+            fact("Cập nhật")?.let { SManga.ExtraInfo("Cập nhật", it) },
+        )
         description = MarkdownDescription.Builder()
             .description(selectFirst(".detail-body .desc")?.text())
             .build()
@@ -138,7 +160,7 @@ abstract class HentaiBox : KeiSource() {
             val link = item.selectFirst("a")!!
             setUrlWithoutDomain(link.absUrl("href"))
             name = link.selectFirst(".ch-name")!!.text()
-            chapterNumber = item.attr("data-n").toFloatOrNull() ?: -1f
+            number = item.attr("data-n").toDoubleOrNull() ?: Double.NaN
             dateUpload = parseDate(item.selectFirst(".ch-meta")?.ownText())
         }
     }
