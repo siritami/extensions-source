@@ -50,12 +50,17 @@ class ComicDto(
     val genres: List<String> = emptyList(),
     val summary: String? = null,
     @SerialName("cover_image") val coverImage: String? = null,
+    @SerialName("banner_image") val bannerImage: String? = null,
     @SerialName("other_names") val otherNames: String? = null,
     val authors: List<String> = emptyList(),
+    @SerialName("team_name") val teamName: String? = null,
     @SerialName("updated_at") val updatedAt: String? = null,
     val views: Long = 0,
     val likes: Long = 0,
+    val follows: Long? = null,
     val rating: Double = 0.0,
+    @SerialName("rating_count") val ratingCount: Int? = null,
+    @SerialName("is_18_plus") val is18Plus: Int? = null,
     val chapters: List<ChapterDto> = emptyList(),
 ) {
     val altTitles: List<String>
@@ -76,6 +81,8 @@ class ChapterDto(
     val createdAt: String? = null,
     @JsonNames("updated_at", "updatedAt")
     val updatedAt: String? = null,
+    val views: Long? = null,
+    @JsonNames("team_name", "teamName") val teamName: String? = null,
 )
 
 @Serializable

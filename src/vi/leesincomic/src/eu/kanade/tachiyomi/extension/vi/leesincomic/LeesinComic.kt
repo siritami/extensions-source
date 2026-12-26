@@ -11,6 +11,8 @@ import keiyoushi.source.model.Page
 import keiyoushi.source.model.SChapter
 import keiyoushi.source.model.SManga
 import keiyoushi.source.model.SMangaUpdate
+import keiyoushi.utils.MarkdownDescription
+import keiyoushi.utils.comicTypeLanguage
 import keiyoushi.utils.firstInstanceOrNull
 import keiyoushi.utils.getArrayOrNull
 import keiyoushi.utils.obj
@@ -185,35 +187,70 @@ abstract class LeesinComic : KeiSource() {
         fetchDetails: Boolean,
         fetchChapters: Boolean,
     ): SMangaUpdate {
+        if (!fetchDetails && !fetchChapters) return SMangaUpdate(manga = manga, chapters = chapters)
         val slug = manga.url.slugFromUrl()
         val comic = client.get("$baseUrl/api.php?action=get_comic&id=$slug", Fetch.XHR)
             .parseAs<ComicResponse>().comic
+        val teamNames = listOfNotNull(comic.teamName?.takeIf { it.isNotBlank() })
 
         return SMangaUpdate(
-            manga = manga.apply {
-                title = comic.title
-                thumbnailUrl = comic.coverImage?.fixImageHost() ?: thumbnailUrl
-                genres = comic.genres
-                author = comic.authors.joinToString().takeIf { it.isNotBlank() }
-                description = comic.summary
-                altTitles = comic.altTitles
-                status = when {
-                    comic.isOngoing() -> SManga.Status.ONGOING
-                    comic.isCompleted() -> SManga.Status.COMPLETED
-                    else -> SManga.Status.UNKNOWN
+            manga = {
+                if (fetchDetails) {
+                    manga.apply {
+                        title = comic.title
+                        thumbnailUrl = comic.coverImage?.fixImageHost() ?: thumbnailUrl
+                        banner = comic.bannerImage?.fixImageHost()
+                        genres = comic.genres
+                        originalLanguage = comic.genres.firstNotNullOfOrNull { comicTypeLanguage(it) }
+                        author = comic.authors.joinToString().takeIf { it.isNotBlank() }
+                        description = MarkdownDescription.Builder()
+                            .description(comic.summary)
+                            .build()
+                        altTitles = comic.altTitles
+                        stats = SManga.Stats(
+                            views = comic.views,
+                            likes = comic.likes,
+                            followers = comic.follows,
+                        )
+                        rating = comic.rating.takeIf { it > 0 }?.let {
+                            SManga.Rating.of(it, 5, comic.ratingCount)
+                        }
+                        if (comic.is18Plus == 1 || comic.genres.any { it == "18+" }) {
+                            contentRating = SManga.ContentRating.Adults
+                        }
+                        extraInfo = listOfNotNull(
+                            teamNames.takeIf { it.isNotEmpty() }
+                                ?.let { SManga.ExtraInfo("Nhóm dịch", it) },
+                        )
+                        status = when {
+                            comic.isOngoing() -> SManga.Status.ONGOING
+                            comic.isCompleted() -> SManga.Status.COMPLETED
+                            else -> SManga.Status.UNKNOWN
+                        }
+                    }
+                } else {
+                    manga
                 }
             },
-            chapters = comic.chapters
-                .sortedByDescending { it.chapterNumber ?: 0.0 }
-                .map { it.toSChapter(comic.slug) },
+            chapters = {
+                if (fetchChapters) {
+                    comic.chapters
+                        .sortedByDescending { it.chapterNumber ?: 0.0 }
+                        .map { it.toSChapter(comic.slug, teamNames) }
+                } else {
+                    chapters
+                }
+            },
         )
     }
 
-    private fun ChapterDto.toSChapter(comicSlug: String): SChapter = SChapter.create().apply {
+    private fun ChapterDto.toSChapter(comicSlug: String, teamNames: List<String>): SChapter = SChapter.create().apply {
         setUrlWithoutDomain("/truyen/$comicSlug/chap-${this@toSChapter.chapterNumber.formatChapterNum()}")
         name = title ?: "Chương ${this@toSChapter.chapterNumber.formatChapterNum()}"
         number = this@toSChapter.chapterNumber ?: Double.NaN
         dateUpload = (createdAt ?: updatedAt).parseApiDate()
+        scanlators = listOfNotNull(teamName?.takeIf { it.isNotBlank() }).ifEmpty { teamNames }.distinct()
+        stats = SChapter.Stats(views = views)
     }
 
     private fun Double?.formatChapterNum(): String {
