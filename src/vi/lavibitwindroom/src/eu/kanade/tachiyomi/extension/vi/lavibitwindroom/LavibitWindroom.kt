@@ -148,7 +148,7 @@ abstract class LavibitWindroom : KeiSource() {
         fetchChapters: Boolean,
     ): SMangaUpdate {
         val url = "$apiUrl/series".toHttpUrl().newBuilder()
-            .addQueryParameter("select", "*,chapters(id,chapter_number,title,created_at,is_locked)")
+            .addQueryParameter("select", "*,chapters(id,chapter_number,title,views,created_at,is_locked)")
             .addQueryParameter("slug", "eq.${manga.url}")
             .build()
 
