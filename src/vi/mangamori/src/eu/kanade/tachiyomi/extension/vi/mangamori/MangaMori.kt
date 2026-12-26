@@ -11,9 +11,11 @@ import keiyoushi.source.model.Page
 import keiyoushi.source.model.SChapter
 import keiyoushi.source.model.SManga
 import keiyoushi.source.model.SMangaUpdate
+import keiyoushi.utils.MarkdownDescription
 import keiyoushi.utils.asJsoup
 import keiyoushi.utils.extractNextJs
 import keiyoushi.utils.parseAs
+import keiyoushi.utils.parseCount
 import kotlinx.serialization.json.JsonObject
 import okhttp3.HttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrl
@@ -90,6 +92,7 @@ abstract class MangaMori : KeiSource() {
         fetchChapters: Boolean,
     ): SMangaUpdate {
         val slug = manga.url.substringAfterLast('/')
+        if (!fetchDetails && !fetchChapters) return SMangaUpdate(manga = manga, chapters = chapters)
         val document = client.get("$baseUrl/truyen/$slug", Fetch.DOCUMENT).asJsoup()
         val titleElement = document.selectFirst("h1") ?: return SMangaUpdate(manga, chapters)
         val detailsContainer = titleElement.parent()
@@ -104,21 +107,44 @@ abstract class MangaMori : KeiSource() {
         }
 
         return SMangaUpdate(
-            manga = SManga.create().apply {
-                url = slug
-                title = titleElement.text()
-                thumbnailUrl = detailsContainer?.parent()?.selectFirst("img")?.absUrl("src")
-                author = titleElement.nextElementSibling()?.select("span")?.last()?.text()
-                description = document.selectFirst("h2:containsOwn(Nội dung) + p")?.text()
-                status = when (statusText) {
-                    "đang tiến hành" -> SManga.Status.ONGOING
-                    "hoàn thành" -> SManga.Status.COMPLETED
-                    else -> SManga.Status.UNKNOWN
+            manga = {
+                if (fetchDetails) {
+                    SManga.create().apply {
+                        url = slug
+                        title = titleElement.text()
+                        thumbnailUrl = detailsContainer?.parent()?.selectFirst("img")?.absUrl("src")
+                        author = titleElement.nextElementSibling()?.select("span")?.last()?.text()
+                        description = MarkdownDescription.Builder()
+                            .description(document.selectFirst("h2:containsOwn(Nội dung) + p")?.text())
+                            .build()
+                        status = when (statusText) {
+                            "đang tiến hành" -> SManga.Status.ONGOING
+                            "hoàn thành" -> SManga.Status.COMPLETED
+                            else -> SManga.Status.UNKNOWN
+                        }
+                        stats = SManga.Stats(views = statByIcon(document, "eye")?.parseCount())
+                        extraInfo = listOfNotNull(
+                            statByIcon(document, "book-open")?.takeIf { it.isNotEmpty() }
+                                ?.let { SManga.ExtraInfo("Số chương", it) },
+                            statByIcon(document, "calendar")?.takeIf { it.isNotEmpty() }
+                                ?.let { SManga.ExtraInfo("Cập nhật", it) },
+                        )
+                    }
+                } else {
+                    manga
                 }
             },
-            chapters = chapterPayload?.toSChapterList(slug) ?: chapters,
+            chapters = {
+                if (fetchChapters) chapterPayload?.toSChapterList(slug) ?: chapters else chapters
+            },
         )
     }
+
+    private fun statByIcon(document: org.jsoup.nodes.Document, icon: String): String? = document
+        .selectFirst("span.inline-flex:has(svg.lucide-$icon) span.font-semibold")
+        ?.text()
+        ?.trim()
+        ?.takeIf { it.isNotEmpty() }
 
     private val detailStatuses = setOf("đang tiến hành", "hoàn thành")
 
