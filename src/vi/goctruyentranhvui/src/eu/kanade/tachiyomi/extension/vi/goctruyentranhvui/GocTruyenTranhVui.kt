@@ -150,22 +150,20 @@ abstract class GocTruyenTranhVui :
         chapters: List<SChapter>,
         fetchDetails: Boolean,
         fetchChapters: Boolean,
-    ): SMangaUpdate {
-        val newManga = if (fetchDetails) {
-            client.get(getMangaUrl(manga).toHttpUrl(), Fetch.DOCUMENT).use { response ->
-                parseMangaDetails(response.asJsoup(), response.request.url, manga.url)
+    ): SMangaUpdate = SMangaUpdate(
+        manga = {
+            if (fetchDetails) {
+                client.get(getMangaUrl(manga).toHttpUrl(), Fetch.DOCUMENT).use { response ->
+                    parseMangaDetails(response.asJsoup(), response.request.url, manga.url)
+                }
+            } else {
+                manga
             }
-        } else {
-            manga
-        }
-
-        val newChapters = if (fetchChapters) parseChapterList(newManga) else chapters
-
-        return SMangaUpdate(
-            manga = newManga,
-            chapters = newChapters,
-        )
-    }
+        },
+        chapters = {
+            if (fetchChapters) parseChapterList(manga) else chapters
+        },
+    )
 
     private fun parseMangaDetails(document: Document, requestUrl: HttpUrl, existingUrl: String? = null): SManga {
         val title = document.select(".v-card-title").text()
