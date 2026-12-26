@@ -32,12 +32,21 @@ class ChapterDto(
     private val comicId: String,
     private val numberChapter: String,
     private val updateTime: Long,
+    private val viewCount: Long? = null,
+    private val translationTeam: String? = null,
 ) {
     fun toSChapter(slug: String): SChapter = SChapter(
         url = "/truyen/$slug/chuong-$numberChapter#$comicId",
         name = numberChapter,
         dateUpload = updateTime,
-    )
+    ).apply {
+        number = this@ChapterDto.numberChapter.toDoubleOrNull() ?: Double.NaN
+        scanlators = translationTeam?.split(",", "/")
+            ?.map { it.trim() }
+            ?.filter { it.isNotEmpty() }
+            .orEmpty()
+        stats = SChapter.Stats(views = viewCount)
+    }
 }
 
 @Serializable
