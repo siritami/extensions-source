@@ -2,6 +2,9 @@ package eu.kanade.tachiyomi.extension.vi.cotruyenday
 
 import keiyoushi.source.model.SChapter
 import keiyoushi.source.model.SManga
+import keiyoushi.source.model.SManga.Status
+import keiyoushi.utils.comicTypeLanguage
+import keiyoushi.utils.escapeMarkdown
 import keiyoushi.utils.tryParse
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
@@ -68,27 +71,49 @@ class DetailDto(
     val mangaName: String,
     val description: String? = null,
     val coverImage: String? = null,
+    val bannerImg: String? = null,
     val status: String? = null,
     @SerialName("gender_text") val genreText: String? = null,
     val type: String? = null,
     @SerialName("full_tags") val fullTags: List<TagDto> = emptyList(),
+    val publishedDate: String? = null,
+    val totalView: Long? = null,
+    val totalLike: Long? = null,
+    val totalFollow: Long? = null,
+    val partner: PartnerDto? = null,
 ) {
     fun toSManga(url: String): SManga = SManga.create().apply {
         this.url = url
         title = mangaName
-        this.description = this@DetailDto.description
+        description = this@DetailDto.description?.trim()?.takeIf { it.isNotEmpty() }?.escapeMarkdown()
         thumbnailUrl = coverImage
-        genres = (fullTags.map { it.tagName } + listOfNotNull(genreText, type))
+        banner = bannerImg?.takeIf { it.isNotBlank() }
+        val allGenres = (fullTags.map { it.tagName } + listOfNotNull(genreText, type))
+            .map { it.trim() }
+            .filter { it.isNotEmpty() }
+            .distinct()
+        genres = allGenres
+        originalLanguage = allGenres.firstNotNullOfOrNull { comicTypeLanguage(it) }
         status = when (this@DetailDto.status) {
-            "Đang tiến hành" -> SManga.Status.ONGOING
-            "Hoàn thành" -> SManga.Status.COMPLETED
-            else -> SManga.Status.UNKNOWN
+            "Đang tiến hành" -> Status.ONGOING
+            "Hoàn thành" -> Status.COMPLETED
+            else -> Status.UNKNOWN
         }
+        stats = SManga.Stats(views = totalView, likes = totalLike, followers = totalFollow)
+        extraInfo = listOfNotNull(
+            partner?.name?.takeIf { it.isNotBlank() }?.let { SManga.ExtraInfo("Nhóm dịch", it) },
+            publishedDate?.substringBefore('T')?.takeIf { it.isNotBlank() }?.let { SManga.ExtraInfo("Ngày phát hành", it) },
+        )
         memo = buildJsonObject {
             put("mangaSlug", "${mangaName.toSlug()}-$mangaId")
         }
     }
 }
+
+@Serializable
+class PartnerDto(
+    val name: String? = null,
+)
 
 @Serializable
 class TagDto(
@@ -112,12 +137,20 @@ class ChapterDto(
     val chapterTitle: String? = null,
     val chapterNumber: String? = null,
     val publishedDate: String? = null,
+    val isVip: Boolean = false,
+    @SerialName("unblock_price") val unblockPrice: Long? = null,
+    val totalLike: Long? = null,
 ) {
-    fun toSChapter(mangaSlug: String): SChapter = SChapter.create().apply {
+    fun toSChapter(mangaSlug: String, scanlators: List<String>): SChapter = SChapter.create().apply {
         url = chapterId.toString()
-        name = "Chapter ${this@ChapterDto.chapterNumber ?: chapterTitle ?: chapterId}"
-        chapterNumber = this@ChapterDto.chapterNumber?.toFloatOrNull() ?: -1f
+        name = this@ChapterDto.chapterNumber?.takeUnless { it.isBlank() }?.let { "Chapter $it" }
+            ?: chapterTitle?.takeUnless { it.isBlank() }
+            ?: "Chapter $chapterId"
+        number = this@ChapterDto.chapterNumber?.toDoubleOrNull() ?: Double.NaN
+        this.scanlators = scanlators
         dateUpload = Instant.tryParse(publishedDate)
+        stats = SChapter.Stats(likes = totalLike)
+        if (isVip || (unblockPrice ?: 0) > 0) contentAccess = SChapter.ContentAccess.Locked
         memo = buildJsonObject {
             put("mangaSlug", mangaSlug)
             this@ChapterDto.chapterNumber?.let { put("num", it) }

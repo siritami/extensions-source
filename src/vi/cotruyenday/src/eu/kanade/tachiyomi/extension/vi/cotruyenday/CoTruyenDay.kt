@@ -121,11 +121,16 @@ abstract class CoTruyenDay : KeiSource() {
         fetchChapters: Boolean,
     ): SMangaUpdate {
         val base = apiBase()
+        val detail = if (fetchDetails || fetchChapters) {
+            client.get("$base/manga/${manga.url}", Fetch.XHR)
+                .use { it.parseAs<DetailResponse>() }.data
+        } else {
+            null
+        }
         return SMangaUpdate(
             manga = {
-                if (fetchDetails) {
-                    client.get("$base/manga/${manga.url}", Fetch.XHR)
-                        .use { it.parseAs<DetailResponse>() }.data.toSManga(manga.url)
+                if (fetchDetails && detail != null) {
+                    detail.toSManga(manga.url)
                 } else {
                     manga
                 }
@@ -133,7 +138,10 @@ abstract class CoTruyenDay : KeiSource() {
             chapters = {
                 if (fetchChapters) {
                     val mangaSlug = manga.memo["mangaSlug"]?.stringOrNull ?: "x-${manga.url}"
-                    fetchAllChapters(base, manga.url).map { it.toSChapter(mangaSlug) }.sortedByDescending { it.chapterNumber }
+                    val scanlators = listOfNotNull(detail?.partner?.name?.takeUnless { it.isBlank() })
+                    fetchAllChapters(base, manga.url)
+                        .map { it.toSChapter(mangaSlug, scanlators) }
+                        .sortedByDescending { it.number?.takeIf { n -> n.isFinite() } ?: -1.0 }
                 } else {
                     chapters
                 }
