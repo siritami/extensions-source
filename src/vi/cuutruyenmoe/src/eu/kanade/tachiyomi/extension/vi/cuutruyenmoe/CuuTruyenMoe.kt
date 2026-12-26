@@ -16,18 +16,20 @@ import keiyoushi.source.model.Page
 import keiyoushi.source.model.SChapter
 import keiyoushi.source.model.SManga
 import keiyoushi.source.model.SMangaUpdate
-import keiyoushi.source.model.getUrlWithoutDomain
 import keiyoushi.utils.MarkdownDescription
 import keiyoushi.utils.asJsoup
 import keiyoushi.utils.comicTypeLanguage
 import keiyoushi.utils.getPreferencesLazy
 import keiyoushi.utils.parseAs
 import keiyoushi.utils.parseCount
+import keiyoushi.utils.stringOrNull
 import keiyoushi.utils.textOrNull
 import keiyoushi.utils.toJsonElement
 import keiyoushi.utils.toJsonRequestBody
 import keiyoushi.utils.tryParseDateTime
 import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.put
 import okhttp3.HttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.OkHttpClient
@@ -65,10 +67,12 @@ abstract class CuuTruyenMoe :
         .toString()
 
     private fun parseMangaPage(document: Document, page: Int): MangasPage {
-        val mangaList = document.select("div.manga-vertical").map { element ->
-            val linkElement = element.selectFirst("div.p-2 a")!!
+        val mangaList = document.select("div.manga-vertical").mapNotNull { element ->
+            val linkElement = element.selectFirst("div.p-2 a") ?: return@mapNotNull null
+            val slug = linkElement.absUrl("href").toHttpUrl().pathSegments.getOrNull(1)
+                ?: return@mapNotNull null
             SManga(
-                url = getUrlWithoutDomain(linkElement.absUrl("href")),
+                url = slug,
                 title = linkElement.text(),
                 thumbnailUrl = element.selectFirst("div.cover")?.extractBackgroundImage(),
             )
@@ -107,12 +111,16 @@ abstract class CuuTruyenMoe :
         return parseMangaPage(getDocument(url.toString()), page)
     }
 
+    override fun getMangaUrl(manga: SManga): String {
+        val slug = manga.url.removePrefix("/truyen/")
+        return "$baseUrl/truyen/$slug"
+    }
+
     override suspend fun getMangaByUrl(url: HttpUrl): SManga? {
         if (url.host != baseUrl.toHttpUrl().host || url.pathSegments.firstOrNull() != "truyen") return null
 
         val slug = url.pathSegments.getOrNull(1) ?: return null
-        val mangaUrl = "/truyen/$slug"
-        return parseMangaDetails(getDocument("$baseUrl$mangaUrl"), mangaUrl).apply { initialized = true }
+        return parseMangaDetails(getDocument("$baseUrl/truyen/$slug"), slug).apply { initialized = true }
     }
 
     override suspend fun getMangaUpdate(
@@ -209,9 +217,11 @@ abstract class CuuTruyenMoe :
 
         return relatedSection.select("div.flex.gap-2.w-full").mapNotNull { card ->
             val link = card.selectFirst("a[href*=/truyen/]") ?: return@mapNotNull null
+            val slug = link.absUrl("href").toHttpUrl().pathSegments.getOrNull(1)
+                ?: return@mapNotNull null
 
             SManga(
-                url = getUrlWithoutDomain(link.absUrl("href")),
+                url = slug,
                 title = link.text(),
                 thumbnailUrl = card.selectFirst("div.cover-sm")?.extractBackgroundImage(),
             )
@@ -222,9 +232,12 @@ abstract class CuuTruyenMoe :
         val chapterName = chapterElement.selectFirst("div.grow span.text-ellipsis, div.grow span.truncate")
             ?.textOrNull()
             ?: return@mapNotNull null
+        val href = chapterElement.absUrl("href").toHttpUrl()
+        val mangaSlug = href.pathSegments.getOrNull(1) ?: return@mapNotNull null
+        val chapterSlug = href.pathSegments.getOrNull(2) ?: return@mapNotNull null
 
         SChapter(
-            url = getUrlWithoutDomain(chapterElement.absUrl("href")),
+            url = chapterSlug,
             name = chapterName,
             number = CHAPTER_NUMBER_REGEX.find(chapterName)?.groupValues?.get(1)?.toDoubleOrNull() ?: Double.NaN,
             scanlators = scanlators,
@@ -233,8 +246,17 @@ abstract class CuuTruyenMoe :
                 views = chapterElement.selectFirst(".abbreviation-number")
                     ?.let { it.attr("abbreviation").toLongOrNull() ?: it.text().parseCount() },
             ),
+            memo = buildJsonObject {
+                put("mangaSlug", mangaSlug)
+            },
         )
     }.distinctBy { it.url }
+
+    override fun getChapterUrl(chapter: SChapter): String {
+        if (chapter.url.startsWith("/truyen/")) return baseUrl + chapter.url
+        val mangaSlug = chapter.memo["mangaSlug"]?.stringOrNull ?: return baseUrl + chapter.url
+        return "$baseUrl/truyen/$mangaSlug/${chapter.url}"
+    }
 
     override suspend fun getPageList(chapter: SChapter): List<Page> = getDocument(getChapterUrl(chapter))
         .select("div.text-center > img.max-w-full")
