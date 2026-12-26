@@ -12,9 +12,11 @@ import keiyoushi.source.model.Page
 import keiyoushi.source.model.SChapter
 import keiyoushi.source.model.SManga
 import keiyoushi.source.model.SMangaUpdate
+import keiyoushi.utils.MarkdownDescription
 import keiyoushi.utils.asJsoup
 import keiyoushi.utils.firstInstanceOrNull
 import keiyoushi.utils.parseAs
+import keiyoushi.utils.parseCount
 import keiyoushi.utils.toJsonElement
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
@@ -132,13 +134,67 @@ abstract class LxMangaOrg : KeiSource() {
         title = document.selectFirst("h1.comic-title")!!.text()
         author = document.detailLinks("Tác giả").joinToString { it.text() }.ifBlank { null }
         genres = metadata
+        altTitles = document.selectFirst(".comic-title-container p.text-muted")?.text().orEmpty()
+            .split(',')
+            .map { it.trim() }
+            .filter { it.isNotEmpty() && !it.equals(title, ignoreCase = true) }
+            .distinct()
         thumbnailUrl = document.selectFirst("img.img-thumbnail[alt]")?.absUrl("src")
+        contentRating = SManga.ContentRating.Adults
         status = when {
             "đã hoàn thành" in statusText -> SManga.Status.COMPLETED
             "đang tiến hành" in statusText -> SManga.Status.ONGOING
             else -> SManga.Status.UNKNOWN
         }
+        val country = document.detailLinks("Quốc gia").joinToString { it.text() }.ifBlank { null }
+        extraInfo = listOfNotNull(
+            country?.let { SManga.ExtraInfo("Quốc gia", it) },
+            followCount(document, "Chương")?.let { SManga.ExtraInfo("Số chương", it.toString()) },
+        )
+        originalLanguage = when (country) {
+            "Nhật Bản" -> "ja"
+            "Hàn Quốc" -> "ko"
+            "Trung Quốc" -> "zh"
+            "Việt Nam" -> "vi"
+            else -> null
+        }
+        stats = SManga.Stats(
+            views = document.select("div.fw-semibold.d-flex.align-items-center")
+                .firstOrNull { it.text().contains("lượt xem") }
+                ?.text()
+                ?.parseCount(),
+            followers = followCount(document, "Theo dõi")?.toLong(),
+        )
+        ratingLegendRegex.find(document.selectFirst(".kksr-legend")?.text().orEmpty())?.groupValues?.let { values ->
+            val score = values[1].replace(',', '.').toDoubleOrNull()
+            val votes = values[2].parseCount()
+            if (score != null && score > 0 && (votes ?: 0) > 0) {
+                rating = SManga.Rating.of(score, 5, votes)
+            }
+        }
+        val descParagraphs = document.select("h2.fs-4")
+            .firstOrNull { it.text().contains("Nội Dung Chính") }
+            ?.parent()
+            ?.select("p")
+            ?.map { it.text().trim() }
+            ?.filter { it.isNotEmpty() }
+            .orEmpty()
+        description = MarkdownDescription.Builder()
+            .description(descParagraphs.joinToString("\n\n"))
+            .build()
     }
+
+    private fun followCount(document: Document, label: String): Int? = document
+        .select("p.small.text-muted.mb-0")
+        .firstOrNull { it.text().trim() == label }
+        ?.parent()
+        ?.selectFirst("p.h5")
+        ?.text()
+        ?.trim()
+        ?.toIntOrNull()
+
+    private val ratingLegendRegex = Regex("""([0-9]+(?:[.,][0-9]+)?)\s*/\s*5\s*-\s*\(\s*([0-9.,]+)\s*bình chọn\)""")
+    private val chapterNumberRegex = Regex("""(?i)(?:^|\s)(?:c|chap(?:ter)?|chương|chuong)\s*([0-9]+(?:\.[0-9]+)?)\b""")
 
     private fun Document.detailLinks(label: String): List<Element> = select("div.comic-details__item")
         .firstOrNull { item ->
@@ -176,6 +232,7 @@ abstract class LxMangaOrg : KeiSource() {
                 SChapter.create().apply {
                     name = chapter.title
                     setUrlWithoutDomain(chapter.link)
+                    number = chapterNumberRegex.find(chapter.title.trim())?.groupValues?.get(1)?.toDoubleOrNull() ?: Double.NaN
                 }
             }
     }
