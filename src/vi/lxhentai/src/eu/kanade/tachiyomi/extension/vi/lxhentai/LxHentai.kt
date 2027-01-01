@@ -375,19 +375,54 @@ abstract class LxHentai : KeiSource() {
 
     private fun decodeHtmlEntities(text: String): String = Parser.unescapeEntities(text, false)
 
-    private suspend fun loadChapterWithWebView(chapterUrl: String): NativeChapterPage? = try {
+    private suspend fun loadChapterWithWebView(chapterUrl: String): NativeChapterPage? {
         debug("Native WebView start: $chapterUrl")
+        val firstPage = loadChapterPage(chapterUrl) ?: return null
+        if (!firstPage.viewer.m.isNullOrEmpty()) return firstPage
+
+        debug("Viewer key m missing on first load (keyless variant); unlocking gate via Turnstile")
+        val siteKey = recaptchaRegex.find(firstPage.html)?.groupValues?.get(1).orEmpty()
+        if (siteKey.isEmpty()) {
+            debug("Gate unlock skipped: no recaptcha site key in HTML")
+            return firstPage
+        }
+        val gateToken = try {
+            getTurnstileToken(
+                url = chapterUrl,
+                siteKey = siteKey,
+                action = firstPage.viewer.t,
+                cData = firstPage.viewer.u,
+            )
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            debug("Gate Turnstile failed", e)
+            return firstPage
+        }
+        debug("Gate Turnstile token=$gateToken")
+
+        val gatedPage = loadChapterPage(chapterUrl, gateToken) ?: return firstPage
+        debug("Gated page viewer key present=${!gatedPage.viewer.m.isNullOrEmpty()}")
+        return gatedPage
+    }
+
+    private suspend fun loadChapterPage(chapterUrl: String, gateToken: String? = null): NativeChapterPage? = try {
         val pageOrigin = setOf(baseUrl)
         runWebView(timeout = 30.seconds) {
             var viewer: WebViewerDto? = null
             var html: String? = null
             var completed = false
+            var gatePosted = false
 
             fun resolveWhenReady() {
-                debug("Native synchronization: viewer=${viewer != null}, html length=${html?.length}, completed=$completed")
+                debug(
+                    "Native synchronization: viewer=${viewer != null}, key=${!viewer?.m.isNullOrEmpty()}, " +
+                        "html length=${html?.length}, completed=$completed",
+                )
                 if (completed) return
                 val currentViewer = viewer ?: return
                 val currentHtml = html ?: return
+                if (gateToken != null && currentViewer.m.isNullOrEmpty()) return
                 completed = true
                 debug("Native page and viewer ready")
                 resolve(NativeChapterPage(currentHtml, currentViewer))
@@ -397,20 +432,18 @@ abstract class LxHentai : KeiSource() {
                 debug("Viewer bridge: message=$message")
                 if (message.trimStart().startsWith('{')) {
                     try {
-                        val dto = message.parseAs<WebViewerDto>()
-                        if (!dto.m.isNullOrEmpty()) {
-                            viewer = dto
-                            debug("Viewer bridge parsed successfully")
-                            resolveWhenReady()
-                        } else {
-                            debug("Viewer bridge has no key; ignored")
-                        }
+                        viewer = message.parseAs<WebViewerDto>()
+                        debug("Viewer bridge parsed: key present=${!viewer?.m.isNullOrEmpty()}")
+                        resolveWhenReady()
                     } catch (e: Exception) {
                         debug("Viewer bridge JSON parse failed", e)
                     }
                 } else {
                     debug("Viewer bridge ignored message")
                 }
+            }
+            webMessageBridge("lxViewerGate", allowedOriginRules = pageOrigin) { message ->
+                debug("Gate POST result: $message")
             }
             debug("Inject early hook: length=${viewerHookScript.length}, origin=$pageOrigin")
             injectAtDocumentStart(viewerHookScript, pageOrigin)
@@ -424,6 +457,13 @@ abstract class LxHentai : KeiSource() {
                 evaluateJs("document.documentElement.outerHTML") { value ->
                     debug("Native HTML raw JS result: length=${value.length}, prefix=${value.take(10)}")
                     html = value.parseAs<String?>()
+                    if (gateToken != null && !gatePosted) {
+                        gatePosted = true
+                        debug("Posting gate token from page context")
+                        evaluateJs(gateUnlockScript(gateToken)) { result ->
+                            debug("Gate script result: ${result.take(200)}")
+                        }
+                    }
                     resolveWhenReady()
                 }
             }
@@ -436,6 +476,35 @@ abstract class LxHentai : KeiSource() {
         debug("Native WebView failed", e)
         null
     }
+
+    private fun gateUnlockScript(gateToken: String): String = """
+        (function() {
+          try {
+            var csrf = (typeof csrf_token !== 'undefined' && csrf_token) ? csrf_token : '';
+            fetch('/get_token', {
+              method: 'POST',
+              credentials: 'same-origin',
+              headers: {
+                'Accept': 'application/json',
+                'Content-Type': 'application/json',
+                'X-CSRF-TOKEN': csrf
+              },
+              body: JSON.stringify({ 'cf-turnstile-response': ${JsonPrimitive(gateToken)} })
+            }).then(function(r) {
+              return r.text().then(function(t) {
+                try { window.lxViewerGate.postMessage(JSON.stringify({ status: r.status, body: t })); } catch (e) {}
+                setTimeout(function() { location.reload(); }, 200);
+              });
+            }).catch(function(e) {
+              try { window.lxViewerGate.postMessage('ERR ' + e); } catch (e2) {}
+              setTimeout(function() { location.reload(); }, 200);
+            });
+            return 'posted';
+          } catch (e) {
+            return 'ERR ' + e;
+          }
+        })()
+    """.trimIndent()
 
     private fun fromWebViewerDto(dto: WebViewerDto): ViewerConfig? {
         if (dto.m.isNullOrEmpty()) return null

@@ -13,26 +13,25 @@
     const nativeFunction = window.Function;
     window.__lxNativeFunction = nativeFunction;
     window.__lxNativeEval = window.eval;
-    debug('hook installed; native Function saved');
 
-    function scheduleReloadForKey() {
-        try {
-            if (window.__lxKeyReloadScheduled) return;
-            window.__lxKeyReloadScheduled = true;
-            const tries = parseInt(sessionStorage.getItem('lxKeyReload') || '0', 10) || 0;
-            if (tries < 6) {
-                sessionStorage.setItem('lxKeyReload', String(tries + 1));
-                debug('engine variant without viewer key; reloading (attempt ' + (tries + 1) + ')');
-                setTimeout(function() {
-                    try { window.location.reload(); } catch (e) {}
-                }, 300);
-            } else {
-                debug('viewer key still missing after ' + tries + ' reload attempts');
+    // Page-context network logging so the app log shows the site's own gate/token requests
+    if (typeof window.fetch === 'function' && !window.__lxFetchLogged) {
+        window.__lxFetchLogged = true;
+        const nativeFetch = window.fetch;
+        window.fetch = function(input) {
+            const url = typeof input === 'string' ? input : (input && input.url) || '';
+            const promise = nativeFetch.apply(this, arguments);
+            if (url.indexOf('/get_token') >= 0 || url.indexOf('/livewire/') >= 0) {
+                promise.then(function(r) {
+                    debug('page fetch ' + url + ' -> ' + r.status);
+                }, function(e) {
+                    debug('page fetch ' + url + ' failed: ' + e);
+                });
             }
-        } catch (e) {
-            debug('reload scheduling failed', e);
-        }
+            return promise;
+        };
     }
+    debug('hook installed; native Function saved');
 
     function captureIfViewer(code) {
         if (typeof code !== 'string') return code;
@@ -77,14 +76,12 @@
             }
             const config = JSON.parse(result);
             if (!config.m) {
-                debug('viewer key m missing in engine; fields=' + Object.keys(config).join(','));
-                scheduleReloadForKey();
-                return code;
+                debug('viewer key m missing in engine (keyless variant); posting config without key');
+            } else {
+                debug('viewer config ready: key length=' + config.m.length +
+                    ', scheme=' + [config.a, config.b, config.c, config.d, config.f].join(',') +
+                    ', mfKid=' + (config.k ? config.k.length : 0));
             }
-            try { sessionStorage.removeItem('lxKeyReload'); } catch (e) {}
-            debug('viewer config ready: key length=' + config.m.length +
-                ', scheme=' + [config.a, config.b, config.c, config.d, config.f].join(',') +
-                ', mfKid=' + (config.k ? config.k.length : 0));
             window.lxViewerConfig.postMessage(result);
             debug('viewer config posted to Kotlin');
         } catch (e) {
