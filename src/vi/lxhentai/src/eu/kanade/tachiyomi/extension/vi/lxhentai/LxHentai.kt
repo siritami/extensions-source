@@ -412,7 +412,7 @@ abstract class LxHentai : KeiSource() {
                     debug("Viewer bridge ignored message")
                 }
             }
-            debug("Inject early hook: length=${viewerHookScript.length}, origin=${pageOrigin}")
+            debug("Inject early hook: length=${viewerHookScript.length}, origin=$pageOrigin")
             injectAtDocumentStart(viewerHookScript, pageOrigin)
             onPageStarted {
                 debug("Native page started: $it")
