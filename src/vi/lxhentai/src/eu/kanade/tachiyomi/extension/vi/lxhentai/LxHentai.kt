@@ -378,7 +378,7 @@ abstract class LxHentai : KeiSource() {
     private suspend fun loadChapterWithWebView(chapterUrl: String): NativeChapterPage? = try {
         debug("Native WebView start: $chapterUrl")
         val pageOrigin = setOf(baseUrl)
-        runWebView(timeout = 40.seconds) {
+        runWebView(timeout = 30.seconds) {
             var viewer: WebViewerDto? = null
             var html: String? = null
             var completed = false
