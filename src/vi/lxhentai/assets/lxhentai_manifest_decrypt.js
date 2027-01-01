@@ -9,9 +9,13 @@
     const encrypted = Uint8Array.from(atob(base64), c => c.charCodeAt(0));
     console.error(TAG + ' | base64 decoded; encryptedBytes=' + encrypted.length);
 
-    const scheme = [__LX_A__, __LX_B__, __LX_C__, __LX_D__];
-    console.error(TAG + ' | XOR scheme=' + scheme.join(','));
-    const decoded = encrypted.map((b, i) => b ^ key[(i * scheme[0] + scheme[1]) % key.length] ^ ((i * scheme[2] + scheme[3]) & 255));
+    const scheme = [__LX_A__, __LX_B__, __LX_C__, __LX_D__, __LX_F__];
+    console.error(TAG + ' | scheme=' + scheme.join(','));
+    const decoded = encrypted.map((b, i) => {
+      const ks = key[(i * scheme[0] + scheme[1]) % key.length];
+      const ss = (i * scheme[2] + scheme[3]) & 255;
+      return scheme[4] === 1 ? ((b - ks - ss) % 256 + 256) % 256 : (b ^ ks ^ ss);
+    });
     const text = new TextDecoder().decode(decoded);
     console.error(TAG + ' | text decoded; length=' + text.length +
       ', startsObject=' + text.trim().startsWith('{') + ', prefix=' + text.substring(0, 14));

@@ -324,7 +324,7 @@ abstract class LxHentai : KeiSource() {
                 stage = "Livewire component"
                 val component = findViewerComponent(nativePage.html)
                     ?: throw Exception("Không tìm thấy component ảnh")
-                val mfKid = component.serverMemo.getObjectOrNull("data")?.getStringOrNull("manifestKid")
+                val mfKid = component.serverMemo.getObjectOrNull("data")?.getStringOrNull("manifestKid") ?: viewer.mfKid
                 val csrfToken = csrfTokenRegex.find(nativePage.html)?.groupValues?.get(1).orEmpty()
                 debug("Livewire found; CSRF=$csrfToken, mfKid=$mfKid")
 
@@ -377,7 +377,8 @@ abstract class LxHentai : KeiSource() {
 
     private suspend fun loadChapterWithWebView(chapterUrl: String): NativeChapterPage? = try {
         debug("Native WebView start: $chapterUrl")
-        runWebView(timeout = 20.seconds) {
+        val pageOrigin = setOf(baseUrl)
+        runWebView(timeout = 40.seconds) {
             var viewer: WebViewerDto? = null
             var html: String? = null
             var completed = false
@@ -392,23 +393,32 @@ abstract class LxHentai : KeiSource() {
                 resolve(NativeChapterPage(currentHtml, currentViewer))
             }
 
-            webMessageBridge("lxViewerConfig") { message ->
+            webMessageBridge("lxViewerConfig", allowedOriginRules = pageOrigin) { message ->
                 debug("Viewer bridge: message=$message")
-                if (message.trimStart().startsWith('{') && "\"m\":" in message) {
+                if (message.trimStart().startsWith('{')) {
                     try {
-                        viewer = message.parseAs<WebViewerDto>()
-                        debug("Viewer bridge parsed successfully")
+                        val dto = message.parseAs<WebViewerDto>()
+                        if (!dto.m.isNullOrEmpty()) {
+                            viewer = dto
+                            debug("Viewer bridge parsed successfully")
+                            resolveWhenReady()
+                        } else {
+                            debug("Viewer bridge has no key; ignored")
+                        }
                     } catch (e: Exception) {
                         debug("Viewer bridge JSON parse failed", e)
-                        throw e
                     }
-                    resolveWhenReady()
                 } else {
                     debug("Viewer bridge ignored message")
                 }
             }
-            debug("Inject early hook: length=${viewerHookScript.length}")
-            injectAtDocumentStart(viewerHookScript)
+            debug("Inject early hook: length=${viewerHookScript.length}, origin=${pageOrigin}")
+            injectAtDocumentStart(viewerHookScript, pageOrigin)
+            onPageStarted {
+                debug("Native page started: $it")
+                viewer = null
+                html = null
+            }
             onPageFinished {
                 debug("Native page finished; requesting HTML")
                 evaluateJs("document.documentElement.outerHTML") { value ->
@@ -433,11 +443,13 @@ abstract class LxHentai : KeiSource() {
             key = dto.m,
             action = dto.t,
             cData = dto.u,
+            mfKid = dto.k?.takeIf { it.isNotEmpty() },
             scheme = XorScheme(
                 a = dto.a?.takeIf { it > 0 } ?: 3,
                 b = dto.b?.takeIf { it >= 0 } ?: 7,
                 c = dto.c?.takeIf { it > 0 } ?: 31,
                 d = dto.d?.takeIf { it >= 0 } ?: 13,
+                f = dto.f?.takeIf { it >= 0 } ?: 0,
             ),
         )
     }
@@ -455,6 +467,7 @@ abstract class LxHentai : KeiSource() {
             .replace("__LX_B__", scheme.b.toString())
             .replace("__LX_C__", scheme.c.toString())
             .replace("__LX_D__", scheme.d.toString())
+            .replace("__LX_F__", scheme.f.toString())
         debug("Decode script prepared: length=${script.length}")
         return try {
             runWebView<String?>(timeout = 15.seconds) {
@@ -733,6 +746,7 @@ private class ViewerConfig(
     val key: String,
     val action: String?,
     val cData: String?,
+    val mfKid: String?,
     val scheme: XorScheme,
 )
 
@@ -741,4 +755,5 @@ private data class XorScheme(
     val b: Int,
     val c: Int,
     val d: Int,
+    val f: Int,
 )
