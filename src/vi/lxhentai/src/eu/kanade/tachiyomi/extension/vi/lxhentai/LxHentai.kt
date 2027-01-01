@@ -52,16 +52,16 @@ abstract class LxHentai : KeiSource() {
 
     override fun OkHttpClient.Builder.configureClient(): OkHttpClient.Builder = apply {
         rateLimit(3)
-        networkInterceptor { chain ->
+        addNetworkInterceptor { chain ->
             val request = chain.request()
-            debug("HTTP -> ${request.method} ${request.url}")
+            debug("HTTP -> ${request.method} ${request.url}, headers=${request.headers}")
             val response = try {
                 chain.proceed(request)
             } catch (e: Exception) {
                 debug("HTTP request failed: ${request.url}", e)
                 throw e
             }
-            debug("HTTP <- ${response.code} ${request.url}, type=${response.header("Content-Type")}")
+            debug("HTTP <- ${response.code} ${request.url}, headers=${response.headers}")
             response
         }
     }
@@ -375,7 +375,7 @@ abstract class LxHentai : KeiSource() {
 
     private fun decodeHtmlEntities(text: String): String = Parser.unescapeEntities(text, false)
 
-    private fun loadChapterWithWebView(chapterUrl: String): NativeChapterPage? = try {
+    private suspend fun loadChapterWithWebView(chapterUrl: String): NativeChapterPage? = try {
         debug("Native WebView start: $chapterUrl")
         runWebView(timeout = 20.seconds) {
             var viewer: WebViewerDto? = null
