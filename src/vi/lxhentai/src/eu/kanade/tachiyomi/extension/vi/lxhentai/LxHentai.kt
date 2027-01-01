@@ -633,6 +633,7 @@ abstract class LxHentai : KeiSource() {
                                 JsonPrimitive(actionToken),
                                 cursor?.let { JsonPrimitive(it) } ?: JsonNull,
                                 JsonPrimitive("v2"),
+                                JsonPrimitive("m1"),
                             ),
                         ),
                     ),
@@ -671,13 +672,18 @@ abstract class LxHentai : KeiSource() {
             val manifest = decodedPayload.parseAs<ImageManifest>()
 
             val flags = manifest.f ?: dispatch.data.flags.orEmpty()
-            val limit = manifest.k?.takeIf { it in 0..manifest.u.size } ?: manifest.u.size
-            debug("Manifest: images=${manifest.u.size}, flags=${flags.size}, limit=$limit, next=${manifest.n != null}")
-            val chunk = manifest.u.take(limit)
-            if ((manifest.m ?: 0) == 0) imageUrls.clear()
-
-            chunk.forEachIndexed { index, url ->
-                if ((flags.getOrNull(index) ?: 0) and 1 == 0) imageUrls += url
+            val filtered = manifest.u.filterIndexed { index, _ ->
+                ((flags.getOrNull(index) ?: 0) and 11) == 0
+            }
+            val limit = manifest.k?.takeIf { it in 0..filtered.size } ?: filtered.size
+            debug(
+                "Manifest: images=${manifest.u.size}, filtered=${filtered.size}, flags=$flags, " +
+                    "limit=$limit, append=${manifest.m != 0}, next=${manifest.n != null}",
+            )
+            if (manifest.u.isNotEmpty()) {
+                val chunk = filtered.take(limit)
+                if ((manifest.m ?: 0) == 0) imageUrls.clear()
+                imageUrls += chunk
             }
             debug("Images after this chunk: ${imageUrls.size}")
 
