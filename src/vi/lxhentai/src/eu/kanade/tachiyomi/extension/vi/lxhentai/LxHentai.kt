@@ -1,5 +1,6 @@
 package eu.kanade.tachiyomi.extension.vi.lxhentai
 
+import android.util.Log
 import eu.kanade.tachiyomi.source.model.FilterList
 import keiyoushi.annotation.Source
 import keiyoushi.network.DEFAULT_CACHE_CONTROL
@@ -51,6 +52,18 @@ abstract class LxHentai : KeiSource() {
 
     override fun OkHttpClient.Builder.configureClient(): OkHttpClient.Builder = apply {
         rateLimit(3)
+        networkInterceptor { chain ->
+            val request = chain.request()
+            debug("HTTP -> ${request.method} ${request.url}")
+            val response = try {
+                chain.proceed(request)
+            } catch (e: Exception) {
+                debug("HTTP request failed: ${request.url}", e)
+                throw e
+            }
+            debug("HTTP <- ${response.code} ${request.url}, type=${response.header("Content-Type")}")
+            response
+        }
     }
 
     override suspend fun getPopularMangaList(page: Int): MangasPage = parseMangaPage(client.get(browseMangaUrl(page, "-views"), Fetch.DOCUMENT))
@@ -110,6 +123,7 @@ abstract class LxHentai : KeiSource() {
             .mapNotNull { element: Element -> element.attr("data-page").toIntOrNull() }
             .any { page: Int -> page > currentPage }
 
+        debug("Manga list: page=$currentPage, count=${mangaList.size}, hasNext=$hasNextPage")
         return MangasPage(mangaList, hasNextPage)
     }
 
@@ -134,7 +148,9 @@ abstract class LxHentai : KeiSource() {
         fetchDetails: Boolean,
         fetchChapters: Boolean,
     ): SMangaUpdate {
+        debug("Manga update: ${manga.url}, details=$fetchDetails, chapters=$fetchChapters")
         val document = client.get("$baseUrl${manga.url}", Fetch.DOCUMENT).asJsoup()
+        debug("Details HTML length=${document.html().length}")
         return SMangaUpdate(
             manga = parseMangaDetails(document, manga.url),
             chapters = parseChapterList(document, scanlatorsFrom(document)),
@@ -288,19 +304,41 @@ abstract class LxHentai : KeiSource() {
         val chapterUrl = "$baseUrl${chapter.url}"
 
         var lastError: Exception? = null
-        repeat(2) {
+        var stage = "initial"
+        repeat(2) { attempt ->
+            stage = "native chapter page"
+            debug("Reader attempt ${attempt + 1}: $chapterUrl")
             try {
                 val nativePage = loadChapterWithWebView(chapterUrl)
                     ?: throw Exception("Không tải được trang chương bằng WebView")
+                debug("Native HTML length=${nativePage.html.length}")
+
+                stage = "viewer config"
                 val viewer = fromWebViewerDto(nativePage.viewer)
                     ?: throw Exception("Không giải mã được viewer")
+                debug(
+                    "Viewer key=${viewer.key}, action=${viewer.action}, " +
+                        "cData=${viewer.cData}, scheme=${viewer.scheme}",
+                )
+
+                stage = "Livewire component"
                 val component = findViewerComponent(nativePage.html)
                     ?: throw Exception("Không tìm thấy component ảnh")
                 val mfKid = component.serverMemo.getObjectOrNull("data")?.getStringOrNull("manifestKid")
                 val csrfToken = csrfTokenRegex.find(nativePage.html)?.groupValues?.get(1).orEmpty()
+                debug("Livewire found; CSRF=$csrfToken, mfKid=$mfKid")
+
+                stage = "action token"
                 val actionToken = getActionToken(chapterUrl, csrfToken, nativePage.html, viewer, mfKid)
+                debug("Action token=$actionToken")
+
+                stage = "image manifest"
                 val imageUrls = fetchImageManifest(chapterUrl, component, csrfToken, actionToken, viewer)
-                if (imageUrls.isEmpty()) return@repeat
+                debug("Manifest returned ${imageUrls.size} URLs")
+                if (imageUrls.isEmpty()) {
+                    debug("Empty image list; retrying")
+                    return@repeat
+                }
 
                 val pageUrl = "$chapterUrl#$actionToken"
 
@@ -308,52 +346,73 @@ abstract class LxHentai : KeiSource() {
                     Page(index, url = pageUrl, imageUrl = imageUrl)
                 }
             } catch (e: CancellationException) {
+                debug("Reader cancelled at $stage", e)
                 throw e
             } catch (e: Exception) {
+                debug("Reader failed at $stage", e)
                 lastError = e
             }
         }
 
-        throw lastError ?: Exception("Không tải được danh sách trang")
+        val failure = lastError ?: Exception("Không tải được danh sách trang")
+        debug("Reader failed after all attempts at $stage", failure)
+        throw failure
     }
 
     private fun findViewerComponent(html: String): LivewireInitialData? = wireInitialDataRegex.findAll(html)
         .mapNotNull { match ->
             try {
                 decodeHtmlEntities(match.groupValues[1]).parseAs<LivewireInitialData>()
-            } catch (_: Exception) {
+            } catch (e: Exception) {
+                debug("Livewire component parse failed; raw length=${match.groupValues[1].length}", e)
                 null
             }
         }
+        .onEach { debug("Livewire candidate name=${it.fingerprint.getStringOrNull("name")}") }
         .firstOrNull { component ->
             component.fingerprint.getStringOrNull("name") == "chapter-viewer-images"
         }
 
     private fun decodeHtmlEntities(text: String): String = Parser.unescapeEntities(text, false)
 
-    private suspend fun loadChapterWithWebView(chapterUrl: String): NativeChapterPage? = try {
+    private fun loadChapterWithWebView(chapterUrl: String): NativeChapterPage? = try {
+        debug("Native WebView start: $chapterUrl")
         runWebView(timeout = 20.seconds) {
             var viewer: WebViewerDto? = null
             var html: String? = null
             var completed = false
 
             fun resolveWhenReady() {
+                debug("Native synchronization: viewer=${viewer != null}, html length=${html?.length}, completed=$completed")
                 if (completed) return
                 val currentViewer = viewer ?: return
                 val currentHtml = html ?: return
                 completed = true
+                debug("Native page and viewer ready")
                 resolve(NativeChapterPage(currentHtml, currentViewer))
             }
 
             webMessageBridge("lxViewerConfig") { message ->
+                debug("Viewer bridge: message=$message")
                 if (message.trimStart().startsWith('{') && "\"m\":" in message) {
-                    viewer = message.parseAs<WebViewerDto>()
+                    try {
+                        viewer = message.parseAs<WebViewerDto>()
+                        debug("Viewer bridge parsed successfully")
+                    } catch (e: Exception) {
+                        debug("Viewer bridge JSON parse failed", e)
+                        throw e
+                    }
                     resolveWhenReady()
+                } else {
+                    debug("Viewer bridge ignored message")
                 }
             }
+            debug("Inject early hook: length=${viewerHookScript.length}")
             injectAtDocumentStart(viewerHookScript)
             onPageFinished {
+                debug("Native page finished; requesting HTML")
                 evaluateJs("document.documentElement.outerHTML") { value ->
+                    debug("Native HTML raw JS result: length=${value.length}, prefix=${value.take(10)}")
                     html = value.parseAs<String?>()
                     resolveWhenReady()
                 }
@@ -361,8 +420,10 @@ abstract class LxHentai : KeiSource() {
             loadUrl(chapterUrl)
         }
     } catch (e: CancellationException) {
+        debug("Native WebView cancelled", e)
         throw e
-    } catch (_: Exception) {
+    } catch (e: Exception) {
+        debug("Native WebView failed", e)
         null
     }
 
@@ -382,7 +443,11 @@ abstract class LxHentai : KeiSource() {
     }
 
     private suspend fun decodeBase64WithWebView(payload: String, key: String, scheme: XorScheme): String? {
-        if (payload.isEmpty() || key.isEmpty()) return null
+        debug("Decode request: payload=$payload, key=$key, scheme=$scheme")
+        if (payload.isEmpty() || key.isEmpty()) {
+            debug("Decode skipped because payload or key is empty")
+            return null
+        }
         val script = manifestDecryptScript
             .replace("__LX_PAYLOAD__", JsonPrimitive(payload).toString())
             .replace("__LX_KEY__", JsonPrimitive(key).toString())
@@ -390,16 +455,25 @@ abstract class LxHentai : KeiSource() {
             .replace("__LX_B__", scheme.b.toString())
             .replace("__LX_C__", scheme.c.toString())
             .replace("__LX_D__", scheme.d.toString())
+        debug("Decode script prepared: length=${script.length}")
         return try {
             runWebView<String?>(timeout = 15.seconds) {
                 onPageFinished {
-                    evaluateJs(script) { value -> resolve(value.parseAs<String?>()) }
+                    debug("Decoder page finished; evaluating script")
+                    evaluateJs(script) { value ->
+                        debug("Decoder raw result: $value")
+                        val decoded = value.parseAs<String?>()
+                        debug("Decoder unwrapped: $decoded")
+                        resolve(decoded)
+                    }
                 }
                 loadData(baseUrl, """<link rel="icon" href="data:,">""")
             }
         } catch (e: CancellationException) {
+            debug("Decoder cancelled", e)
             throw e
-        } catch (_: Exception) {
+        } catch (e: Exception) {
+            debug("Decoder WebView failed", e)
             null
         }
     }
@@ -430,31 +504,38 @@ abstract class LxHentai : KeiSource() {
         }
 
         suspend fun TokenResponse.resolveActionToken(): String? {
+            debug("Token response: isBot=$isBot, actionToken=$actionToken, encrypted=$e")
             actionToken?.takeIf { it.isNotEmpty() }?.let { return it }
             val encrypted = e ?: return null
             return decodeBase64WithWebView(encrypted, viewer.key, viewer.scheme)
+                ?.also { debug("Decrypted token response=$it") }
                 ?.takeIf { it.trim().startsWith('{') }
                 ?.parseAs<EncryptedToken>()
                 ?.at
         }
 
         val getResponse = client.get(tokenUrl, tokenHeaders, Fetch.XHR.from(chapterUrl), ensureSuccess = false)
+        debug("Token GET status=${getResponse.code}")
         if (getResponse.isSuccessful) {
             getResponse.parseNonNullJson<TokenResponse>()?.resolveActionToken()?.let { return it }
         } else {
             getResponse.close()
         }
 
+        debug("Turnstile site key present=${siteKey.isNotEmpty()}")
         if (siteKey.isNotEmpty()) {
+            debug("Requesting Turnstile: action=${viewer.action}, cData=${viewer.cData}")
             val turnstileToken = getTurnstileToken(
                 url = chapterUrl,
                 siteKey = siteKey,
                 action = viewer.action,
                 cData = viewer.cData,
             )
+            debug("Turnstile response=$turnstileToken")
 
             val payload = TurnstilePayload(turnstileResponse = turnstileToken).toJsonRequestBody()
             val postResponse = client.post(tokenUrl, tokenHeaders, Fetch.XHR.from(chapterUrl), payload, ensureSuccess = false)
+            debug("Token POST status=${postResponse.code}")
             if (postResponse.isSuccessful) {
                 postResponse.parseNonNullJson<TokenResponse>()?.resolveActionToken()?.let { return it }
             } else {
@@ -462,6 +543,7 @@ abstract class LxHentai : KeiSource() {
             }
         }
 
+        debug("No action token obtained")
         return ""
     }
 
@@ -511,16 +593,24 @@ abstract class LxHentai : KeiSource() {
             )
 
             val parsed = response.parseNonNullJson<LivewireResponse>() ?: return imageUrls
+            debug(
+                "Livewire response: dispatches=${parsed.effects?.dispatches?.size}, " +
+                    "events=${parsed.effects?.dispatches?.map { it.event }}",
+            )
             val dispatch = parsed.effects
                 ?.dispatches
                 ?.firstOrNull { it.event == "lx:srcs" }
                 ?: return imageUrls
             parsed.serverMemo?.let { serverMemo = mergeJsonObjects(serverMemo, it) }
 
-            val decodedPayload = dispatch.data?.data?.let { decodeBase64WithWebView(it, viewer.key, viewer.scheme) }
+            val rawPayload = dispatch.data?.data
+            debug("Manifest payload=$rawPayload")
+            val decodedPayload = rawPayload?.let { decodeBase64WithWebView(it, viewer.key, viewer.scheme) }
             if (decodedPayload == null) {
+                debug("Manifest decoder returned null")
                 throw Exception("WebView giải mã trả về null")
             }
+            debug("Decoded manifest=$decodedPayload")
             if (!decodedPayload.trim().startsWith('{')) {
                 throw Exception("Manifest giải mã không phải JSON")
             }
@@ -528,16 +618,19 @@ abstract class LxHentai : KeiSource() {
 
             val flags = manifest.f ?: dispatch.data.flags.orEmpty()
             val limit = manifest.k?.takeIf { it in 0..manifest.u.size } ?: manifest.u.size
+            debug("Manifest: images=${manifest.u.size}, flags=${flags.size}, limit=$limit, next=${manifest.n != null}")
             val chunk = manifest.u.take(limit)
             if ((manifest.m ?: 0) == 0) imageUrls.clear()
 
             chunk.forEachIndexed { index, url ->
                 if ((flags.getOrNull(index) ?: 0) and 1 == 0) imageUrls += url
             }
+            debug("Images after this chunk: ${imageUrls.size}")
 
             cursor = manifest.n?.takeIf { it.isNotEmpty() } ?: return imageUrls
         }
 
+        debug("Manifest stopped after 20 requests; images=${imageUrls.size}")
         return imageUrls
     }
 
@@ -552,6 +645,7 @@ abstract class LxHentai : KeiSource() {
         val imageUrl = page.imageUrl ?: throw Exception("Không tìm thấy URL ảnh")
         val chapterUrl = page.url.substringBefore('#')
         val actionToken = page.url.substringAfter('#', "")
+        debug("Image request: index=${page.index}, url=$imageUrl, token=$actionToken")
         return Request.Builder()
             .url(imageUrl)
             .headers(imageHeaders(actionToken))
@@ -594,7 +688,17 @@ abstract class LxHentai : KeiSource() {
     private val viewerHookScript: String by lazy { asset("lxhentai_hook.js") }
     private val manifestDecryptScript: String by lazy { asset("lxhentai_manifest_decrypt.js") }
 
-    private inline fun <reified T> Response.parseNonNullJson(): T? = body.string().takeIf { it.trim().startsWith('{') }?.parseAs<T>()
+    private inline fun <reified T> Response.parseNonNullJson(): T? {
+        val text = body.string()
+        debug("JSON ${T::class.simpleName}: HTTP $code, body=$text")
+        if (!text.trim().startsWith('{')) return null
+        return try {
+            text.parseAs<T>()
+        } catch (e: Exception) {
+            debug("JSON parsing failed for ${T::class.simpleName}", e)
+            throw e
+        }
+    }
 
     private fun asset(name: String): String = javaClass.getResource("/assets/$name")?.readText() ?: error("Missing asset: $name")
 
@@ -606,6 +710,18 @@ abstract class LxHentai : KeiSource() {
     private val upVoteRegex = Regex(""""total_up_vote":(\d+)""")
     private val lastUpdatedFormat = DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm", Locale.ROOT)
     private val siteZone = ZoneId.of("Asia/Ho_Chi_Minh")
+
+    private fun debug(message: String, error: Throwable? = null) {
+        if (error == null) {
+            Log.e(DEBUG_TAG, message)
+        } else {
+            Log.e(DEBUG_TAG, message, error)
+        }
+    }
+
+    companion object {
+        private const val DEBUG_TAG = "LxHentaiDebug"
+    }
 }
 
 private class NativeChapterPage(
@@ -620,7 +736,7 @@ private class ViewerConfig(
     val scheme: XorScheme,
 )
 
-private class XorScheme(
+private data class XorScheme(
     val a: Int,
     val b: Int,
     val c: Int,
