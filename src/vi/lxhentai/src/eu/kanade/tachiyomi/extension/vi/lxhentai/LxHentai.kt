@@ -460,7 +460,8 @@ abstract class LxHentai : KeiSource() {
                     if (gateToken != null && !gatePosted) {
                         gatePosted = true
                         debug("Posting gate token from page context")
-                        evaluateJs(gateUnlockScript(gateToken)) { result ->
+                        val gateScript = gateUnlockScript.replace("__LX_GATE_TOKEN__", JsonPrimitive(gateToken).toString())
+                        evaluateJs(gateScript) { result ->
                             debug("Gate script result: ${result.take(200)}")
                         }
                     }
@@ -476,35 +477,6 @@ abstract class LxHentai : KeiSource() {
         debug("Native WebView failed", e)
         null
     }
-
-    private fun gateUnlockScript(gateToken: String): String = """
-        (function() {
-          try {
-            var csrf = (typeof csrf_token !== 'undefined' && csrf_token) ? csrf_token : '';
-            fetch('/get_token', {
-              method: 'POST',
-              credentials: 'same-origin',
-              headers: {
-                'Accept': 'application/json',
-                'Content-Type': 'application/json',
-                'X-CSRF-TOKEN': csrf
-              },
-              body: JSON.stringify({ 'cf-turnstile-response': ${JsonPrimitive(gateToken)} })
-            }).then(function(r) {
-              return r.text().then(function(t) {
-                try { window.lxViewerGate.postMessage(JSON.stringify({ status: r.status, body: t })); } catch (e) {}
-                setTimeout(function() { location.reload(); }, 200);
-              });
-            }).catch(function(e) {
-              try { window.lxViewerGate.postMessage('ERR ' + e); } catch (e2) {}
-              setTimeout(function() { location.reload(); }, 200);
-            });
-            return 'posted';
-          } catch (e) {
-            return 'ERR ' + e;
-          }
-        })()
-    """.trimIndent()
 
     private fun fromWebViewerDto(dto: WebViewerDto): ViewerConfig? {
         if (dto.m.isNullOrEmpty()) return null
@@ -769,6 +741,7 @@ abstract class LxHentai : KeiSource() {
     private var cachedActionTokenSiteKey: String? = null
     private val viewerHookScript: String by lazy { asset("lxhentai_hook.js") }
     private val manifestDecryptScript: String by lazy { asset("lxhentai_manifest_decrypt.js") }
+    private val gateUnlockScript: String by lazy { asset("lxhentai_gate_unlock.js") }
 
     private inline fun <reified T> Response.parseNonNullJson(): T? {
         val text = body.string()
